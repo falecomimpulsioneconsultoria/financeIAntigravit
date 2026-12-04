@@ -53,17 +53,54 @@ export async function OPTIONS(): Promise<Response> {
   return new Response(null, { status: 204, headers: CORS_HEADERS });
 }
 
+let cachedTelegramBotUsername: string | null | undefined = undefined;
+
+async function resolveTelegramBotUsername(): Promise<string | null> {
+  const fromEnv =
+    process.env.TELEGRAM_BOT_USERNAME?.trim() ||
+    process.env.VITE_TELEGRAM_BOT_USERNAME?.trim() ||
+    '';
+  if (fromEnv) return fromEnv.replace(/^@/, '');
+
+  if (cachedTelegramBotUsername !== undefined) {
+    return cachedTelegramBotUsername;
+  }
+
+  const token = process.env.TELEGRAM_BOT_TOKEN?.trim();
+  if (!token) {
+    cachedTelegramBotUsername = null;
+    return null;
+  }
+
+  try {
+    const res = await fetch(`https://api.telegram.org/bot${token}/getMe`);
+    if (res.ok) {
+      const json = (await res.json()) as {
+        ok?: boolean;
+        result?: { username?: string };
+      };
+      if (json.ok && json.result?.username) {
+        cachedTelegramBotUsername = json.result.username.replace(/^@/, '');
+        return cachedTelegramBotUsername;
+      }
+    }
+  } catch {
+    // fallback silently
+  }
+
+  return null;
+}
+
 export async function GET(request: Request): Promise<Response> {
   try {
     const auth = await authenticateRequest(request);
     if ('response' in auth) return auth.response;
 
     const supabase = getServiceSupabase();
-    const policyInfo = await getEffectiveAiPolicyInfo(supabase, auth.userId);
-    const botUsername =
-      process.env.TELEGRAM_BOT_USERNAME?.trim() ||
-      process.env.VITE_TELEGRAM_BOT_USERNAME?.trim() ||
-      null;
+    const [policyInfo, botUsername] = await Promise.all([
+      getEffectiveAiPolicyInfo(supabase, auth.userId),
+      resolveTelegramBotUsername(),
+    ]);
 
     return jsonResponse({
       ...policyInfo,

@@ -196,10 +196,14 @@ export const MessagingChannelsTab: React.FC<MessagingChannelsTabProps> = ({
       : null;
 
   const linkCommand = activeCode ? `/vincular ${activeCode}` : null;
+  const cleanBotUsername = aiSettings?.telegramBotUsername
+    ? aiSettings.telegramBotUsername.replace(/^@/, '')
+    : null;
+  const botUrl = cleanBotUsername ? `https://t.me/${cleanBotUsername}` : null;
   const botDeepLink =
-    activeCode && aiSettings?.telegramBotUsername
-      ? `https://t.me/${aiSettings.telegramBotUsername.replace(/^@/, '')}?start=${activeCode}`
-      : null;
+    activeCode && cleanBotUsername
+      ? `https://t.me/${cleanBotUsername}?start=${activeCode}`
+      : botUrl;
 
   const effectivePolicy = aiSettings?.effectivePolicy || 'HYBRID';
 
@@ -276,7 +280,20 @@ export const MessagingChannelsTab: React.FC<MessagingChannelsTabProps> = ({
                     Última interação: {formatDate(telegramChannel.lastInteractionAt)}
                   </p>
                 </div>
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
+                  {botUrl && (
+                    <a
+                      href={botUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold bg-sky-600 text-white hover:bg-sky-700 transition-colors shadow-sm"
+                    >
+                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z" />
+                      </svg>
+                      Abrir Robô no Telegram
+                    </a>
+                  )}
                   <Button
                     type="button"
                     variant="secondary"
@@ -353,6 +370,19 @@ export const MessagingChannelsTab: React.FC<MessagingChannelsTabProps> = ({
                         ? 'Gerar novo código'
                         : 'Gerar código de vinculação'}
                   </Button>
+                  {botDeepLink && (
+                    <a
+                      href={botDeepLink}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold bg-sky-600 text-white hover:bg-sky-700 transition-colors shadow-sm"
+                    >
+                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+                        <path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z" />
+                      </svg>
+                      Chamar Robô no Telegram
+                    </a>
+                  )}
                   <Button type="button" variant="secondary" onClick={loadAll}>
                     Verificar conexão
                   </Button>
