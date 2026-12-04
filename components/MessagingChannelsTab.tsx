@@ -50,21 +50,43 @@ export const MessagingChannelsTab: React.FC<MessagingChannelsTabProps> = ({
     loadAll();
   }, [userId]);
 
-  const handleGenerateTelegramCode = async () => {
+  const handleConnectTelegramOneClick = async () => {
     setGeneratingCode(true);
     setErrorMsg('');
     setSuccessMsg('');
+
+    // Abre a aba antes do await para evitar bloqueio de pop-up pelo navegador
+    const botUsername = aiSettings?.telegramBotUsername
+      ? aiSettings.telegramBotUsername.replace(/^@/, '')
+      : null;
+    const popup = botUsername ? window.open('about:blank', '_blank') : null;
+
     try {
       const updated = await messagingChannelService.generateLinkingCode(
         userId,
         'telegram',
       );
       setTelegramChannel(updated);
-      setSuccessMsg(
-        'Código gerado! Envie o comando abaixo no bot do Telegram em até 15 minutos.',
-      );
+
+      if (botUsername && updated.linkingCode) {
+        const deepLink = `https://t.me/${botUsername}?start=${updated.linkingCode}`;
+        if (popup) {
+          popup.location.href = deepLink;
+        } else {
+          window.open(deepLink, '_blank', 'noopener,noreferrer');
+        }
+        setSuccessMsg(
+          'Telegram aberto com seu código já embutido! Basta tocar em "Iniciar" (Start) no robô para concluir a conexão automaticamente.',
+        );
+      } else {
+        if (popup) popup.close();
+        setSuccessMsg(
+          'Código gerado! Envie o comando abaixo no bot do Telegram em até 15 minutos.',
+        );
+      }
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Erro ao gerar código de vinculação.');
+      if (popup) popup.close();
+      setErrorMsg(err?.message || 'Erro ao conectar com o Telegram.');
     } finally {
       setGeneratingCode(false);
     }
@@ -315,22 +337,36 @@ export const MessagingChannelsTab: React.FC<MessagingChannelsTabProps> = ({
               <div className="space-y-4">
                 <ol className="text-sm text-slate-600 list-decimal list-inside space-y-1.5 bg-slate-50 p-4 rounded-xl border border-slate-200">
                   <li>
-                    Clique em <strong className="text-slate-800">Gerar código de vinculação</strong> abaixo.
+                    Clique em <strong className="text-slate-800">Conectar com Telegram</strong> abaixo — o código único já vai embutido automaticamente.
                   </li>
                   <li>
-                    Abra o bot do Finances AI no Telegram e envie o comando gerado.
-                  </li>
-                  <li>
-                    Pronto! Sua conta será pareada automaticamente e você já poderá enviar lançamentos.
+                    No Telegram que abrir, toque em <strong className="text-slate-800">Iniciar (Start)</strong> no robô. Sua conta será vinculada na hora!
                   </li>
                 </ol>
 
+                <div className="flex flex-wrap gap-3">
+                  <button
+                    type="button"
+                    onClick={handleConnectTelegramOneClick}
+                    disabled={generatingCode}
+                    className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl text-sm font-bold bg-sky-600 text-white hover:bg-sky-700 disabled:opacity-60 transition-colors shadow-sm"
+                  >
+                    <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
+                      <path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z" />
+                    </svg>
+                    {generatingCode ? 'Abrindo Telegram...' : 'Conectar com Telegram'}
+                  </button>
+                  <Button type="button" variant="secondary" onClick={loadAll}>
+                    Verificar conexão
+                  </Button>
+                </div>
+
                 {linkCommand && (
-                  <div className="p-4 bg-sky-50 border border-sky-200 rounded-xl space-y-3">
+                  <div className="p-4 bg-sky-50 border border-sky-200 rounded-xl space-y-2">
                     <div className="flex flex-wrap items-center justify-between gap-3">
                       <div>
                         <p className="text-xs font-bold uppercase tracking-wider text-sky-700">
-                          Comando de vinculação (válido por 15 min)
+                          Código alternativo (se preferir enviar manualmente — válido por 15 min)
                         </p>
                         <code className="text-base font-mono font-bold text-sky-950 block mt-1">
                           {linkCommand}
@@ -339,6 +375,7 @@ export const MessagingChannelsTab: React.FC<MessagingChannelsTabProps> = ({
                       <div className="flex gap-2">
                         <Button
                           type="button"
+                          variant="secondary"
                           onClick={() => handleCopyCommand(linkCommand)}
                         >
                           {copied ? 'Copiado!' : 'Copiar comando'}
@@ -350,43 +387,13 @@ export const MessagingChannelsTab: React.FC<MessagingChannelsTabProps> = ({
                             rel="noreferrer"
                             className="inline-flex items-center px-4 py-2 rounded-xl text-sm font-bold bg-sky-600 text-white hover:bg-sky-700 transition-colors"
                           >
-                            Abrir no Telegram
+                            Abrir novamente
                           </a>
                         )}
                       </div>
                     </div>
                   </div>
                 )}
-
-                <div className="flex flex-wrap gap-3">
-                  <Button
-                    type="button"
-                    onClick={handleGenerateTelegramCode}
-                    disabled={generatingCode}
-                  >
-                    {generatingCode
-                      ? 'Gerando código...'
-                      : activeCode
-                        ? 'Gerar novo código'
-                        : 'Gerar código de vinculação'}
-                  </Button>
-                  {botDeepLink && (
-                    <a
-                      href={botDeepLink}
-                      target="_blank"
-                      rel="noreferrer"
-                      className="inline-flex items-center gap-2 px-4 py-2 rounded-xl text-sm font-bold bg-sky-600 text-white hover:bg-sky-700 transition-colors shadow-sm"
-                    >
-                      <svg className="w-4 h-4" viewBox="0 0 24 24" fill="currentColor">
-                        <path d="M9.78 18.65l.28-4.23 7.68-6.92c.34-.31-.07-.46-.52-.19L7.74 13.3 3.64 12c-.88-.25-.89-.86.2-1.3l15.97-6.16c.73-.33 1.43.18 1.15 1.3l-2.72 12.81c-.19.91-.74 1.13-1.5.71L12.6 16.3l-1.99 1.93c-.23.23-.42.42-.83.42z" />
-                      </svg>
-                      Chamar Robô no Telegram
-                    </a>
-                  )}
-                  <Button type="button" variant="secondary" onClick={loadAll}>
-                    Verificar conexão
-                  </Button>
-                </div>
               </div>
             )}
           </div>
