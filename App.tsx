@@ -1,5 +1,6 @@
 // aria-label added for accessibility
 import React, { useState, useEffect, useMemo } from "react";
+import { supabase } from "./lib/supabaseClient";
 // import { Dashboard } from './components/Dashboard'; // REMOVED
 import { DashboardV2 } from "./components/DashboardV2";
 import { TransactionModal } from "./components/TransactionModal";
@@ -253,6 +254,71 @@ export default function App() {
 
   // Balance is now automatically recalculated by the database trigger
   // (tr_recalculate_balance) on every INSERT/UPDATE/DELETE on transactions.
+
+  // Realtime sync: atualiza transações e saldos automaticamente quando houver
+  // lançamentos externos (ex: Telegram, WhatsApp ou outra aba) sem precisar dar F5.
+  useEffect(() => {
+    if (!currentUser) return;
+    const effectiveUserId = currentUser.ownerId || currentUser.id;
+    let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+    let isDisposed = false;
+
+    const refreshFinancialStateSilently = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(async () => {
+        if (isDisposed) return;
+        try {
+          const [txs, accs] = await Promise.all([
+            dataService.getTransactions(effectiveUserId),
+            dataService.getAccounts(effectiveUserId),
+          ]);
+          if (isDisposed) return;
+          setTransactions(txs || []);
+          setAccounts(accs || []);
+        } catch (err) {
+          console.error("Realtime sync error:", err);
+        }
+      }, 300);
+    };
+
+    const channel = supabase
+      .channel(`realtime_finances_${effectiveUserId}`)
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "transactions",
+          filter: `user_id=eq.${effectiveUserId}`,
+        },
+        refreshFinancialStateSilently,
+      )
+      .on(
+        "postgres_changes",
+        {
+          event: "*",
+          schema: "public",
+          table: "accounts",
+          filter: `user_id=eq.${effectiveUserId}`,
+        },
+        refreshFinancialStateSilently,
+      )
+      .subscribe();
+
+    const handleVisibilityChange = () => {
+      if (document.visibilityState === "visible") {
+        refreshFinancialStateSilently();
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibilityChange);
+
+    return () => {
+      isDisposed = true;
+      if (debounceTimer) clearTimeout(debounceTimer);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
+      supabase.removeChannel(channel);
+    };
+  }, [currentUser?.id, currentUser?.ownerId]);
 
   const handleSaveTransaction = async (data: TransactionFormData) => {
     if (!currentUser) return;
