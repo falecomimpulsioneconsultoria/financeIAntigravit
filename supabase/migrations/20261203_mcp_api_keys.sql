@@ -32,26 +32,56 @@ CREATE POLICY "Users can view own mcp_api_keys"
   ON public.mcp_api_keys
   FOR SELECT
   TO authenticated
-  USING (auth.uid() = user_id);
+  USING (
+    auth.uid() = user_id
+    OR EXISTS (
+      SELECT 1 FROM public.profiles p
+      WHERE p.id = auth.uid() AND p.role IN ('ADMIN', 'SUPER_ADMIN')
+    )
+  );
 
 DROP POLICY IF EXISTS "Users can insert own mcp_api_keys" ON public.mcp_api_keys;
 CREATE POLICY "Users can insert own mcp_api_keys"
   ON public.mcp_api_keys
   FOR INSERT
   TO authenticated
-  WITH CHECK (auth.uid() = user_id);
+  WITH CHECK (
+    auth.uid() = user_id
+    OR EXISTS (
+      SELECT 1 FROM public.profiles p
+      WHERE p.id = auth.uid() AND p.role IN ('ADMIN', 'SUPER_ADMIN')
+    )
+  );
 
 DROP POLICY IF EXISTS "Users can update own mcp_api_keys" ON public.mcp_api_keys;
 CREATE POLICY "Users can update own mcp_api_keys"
   ON public.mcp_api_keys
   FOR UPDATE
   TO authenticated
-  USING (auth.uid() = user_id)
-  WITH CHECK (auth.uid() = user_id);
+  USING (
+    auth.uid() = user_id
+    OR EXISTS (
+      SELECT 1 FROM public.profiles p
+      WHERE p.id = auth.uid() AND p.role IN ('ADMIN', 'SUPER_ADMIN')
+    )
+  )
+  WITH CHECK (
+    auth.uid() = user_id
+    OR EXISTS (
+      SELECT 1 FROM public.profiles p
+      WHERE p.id = auth.uid() AND p.role IN ('ADMIN', 'SUPER_ADMIN')
+    )
+  );
 
 DROP POLICY IF EXISTS "Users can delete own mcp_api_keys" ON public.mcp_api_keys;
 CREATE POLICY "Users can delete own mcp_api_keys"
   ON public.mcp_api_keys
   FOR DELETE
   TO authenticated
-  USING (auth.uid() = user_id);
+  USING (
+    auth.uid() = user_id
+    OR EXISTS (
+      SELECT 1 FROM public.profiles p
+      WHERE p.id = auth.uid() AND p.role IN ('ADMIN', 'SUPER_ADMIN')
+    )
+  );

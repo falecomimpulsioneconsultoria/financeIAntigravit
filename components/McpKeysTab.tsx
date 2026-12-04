@@ -111,10 +111,44 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
       <div>
         <h3 className="text-lg font-bold text-gray-900">Conectar IA (Servidor MCP)</h3>
         <p className="text-sm text-gray-500 mt-1">
-          Gere uma chave pessoal para conectar o <strong>Gemini</strong>, <strong>Claude</strong>,{' '}
-          <strong>Cursor</strong> ou outros assistentes compatíveis com MCP diretamente à sua conta
-          do Finances AI com isolamento total dos seus dados.
+          O <strong>MCP (Model Context Protocol)</strong> é um padrão aberto. Sua chave pessoal funciona
+          em <strong>qualquer inteligência artificial compatível com MCP</strong> — como{' '}
+          <strong>Gemini</strong>, <strong>Claude Desktop</strong>, <strong>ChatGPT</strong>,{' '}
+          <strong>Cursor</strong>, <strong>Windsurf</strong>, <strong>Antigravity</strong> ou
+          automações (n8n, Make) — com isolamento total dos seus dados.
         </p>
+      </div>
+
+      {/* Universal AI Compatibility Card */}
+      <div className="p-4 bg-blue-50/70 rounded-xl border border-blue-100 space-y-2">
+        <div className="flex items-center gap-2 text-blue-900 font-semibold text-sm">
+          <svg className="w-4 h-4 text-blue-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+          </svg>
+          <span>Compatível com qualquer IA que suporte MCP (Streamable HTTP)</span>
+        </div>
+        <p className="text-xs text-blue-800 leading-relaxed">
+          Cada usuário possui sua própria chave privada. Ao conectar em qualquer assistente, basta
+          informar a <strong>URL do servidor</strong> abaixo e autenticar com sua chave via header{' '}
+          <code className="px-1.5 py-0.5 bg-white/80 rounded border border-blue-200 font-mono">
+            Authorization: Bearer &lt;sua-chave&gt;
+          </code>{' '}
+          (ou diretamente na URL com{' '}
+          <code className="px-1.5 py-0.5 bg-white/80 rounded border border-blue-200 font-mono">
+            ?api_key=&lt;sua-chave&gt;
+          </code>
+          ). Você pode gerar uma chave diferente para cada ferramenta e revogar quando quiser.
+        </p>
+        <div className="flex flex-wrap gap-1.5 pt-1">
+          {['Gemini', 'Claude Desktop', 'ChatGPT', 'Cursor', 'Windsurf', 'Antigravity', 'n8n / Make'].map((tool) => (
+            <span
+              key={tool}
+              className="px-2.5 py-0.5 text-xs font-medium bg-white text-blue-800 border border-blue-200 rounded-full"
+            >
+              {tool}
+            </span>
+          ))}
+        </div>
       </div>
 
       {errorMsg && (
