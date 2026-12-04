@@ -1,3 +1,5 @@
+import crypto from 'node:crypto';
+import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { AppConfig } from '../mcp-server/src/config.js';
 import { FinancesSupabaseManager } from '../mcp-server/src/supabase.js';
@@ -40,6 +42,32 @@ function jsonError(status: number, code: number, message: string): Response {
   );
 }
 
+function sha256Hex(value: string): string {
+  return crypto.createHash('sha256').update(value).digest('hex');
+}
+
+function extractRequestToken(request: Request): string | null {
+  const authHeader = request.headers.get('authorization') || '';
+  if (authHeader.startsWith('Bearer ')) {
+    const t = authHeader.slice(7).trim();
+    if (t) return t;
+  }
+
+  const xApiKey = request.headers.get('x-api-key')?.trim();
+  if (xApiKey) return xApiKey;
+
+  try {
+    const url = new URL(request.url);
+    const queryKey =
+      url.searchParams.get('api_key') || url.searchParams.get('token');
+    if (queryKey?.trim()) return queryKey.trim();
+  } catch {
+    // ignore malformed URL
+  }
+
+  return null;
+}
+
 function loadVercelConfig(): AppConfig {
   const supabaseUrl =
     process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
@@ -51,17 +79,6 @@ function loadVercelConfig(): AppConfig {
   if (!supabaseUrl) {
     throw new Error(
       'SUPABASE_URL (ou VITE_SUPABASE_URL) não configurado nas variáveis de ambiente da Vercel.',
-    );
-  }
-
-  const hasUserCreds = Boolean(
-    process.env.MCP_USER_EMAIL && process.env.MCP_USER_PASSWORD,
-  );
-  const hasServiceRole = Boolean(supabaseServiceRoleKey);
-
-  if (!hasUserCreds && !hasServiceRole) {
-    throw new Error(
-      'Configure (MCP_USER_EMAIL + MCP_USER_PASSWORD) ou (SUPABASE_SERVICE_ROLE_KEY + MCP_USER_ID) nas Environment Variables da Vercel.',
     );
   }
 
@@ -79,37 +96,152 @@ function loadVercelConfig(): AppConfig {
   };
 }
 
-function checkApiKey(request: Request, expectedKey?: string): boolean {
-  if (!expectedKey) return true;
+let cachedServiceClient: SupabaseClient | null = null;
+let cachedLegacyManager: FinancesSupabaseManager | null = null;
 
-  const authHeader = request.headers.get('authorization') || '';
-  if (authHeader.startsWith('Bearer ')) {
-    if (authHeader.slice(7).trim() === expectedKey) return true;
+function getServiceClient(config: AppConfig): SupabaseClient {
+  if (!config.supabaseServiceRoleKey) {
+    throw new Error(
+      'SUPABASE_SERVICE_ROLE_KEY não configurada na Vercel (obrigatória para modo multi-tenant por chave de usuário).',
+    );
   }
-
-  const xApiKey = request.headers.get('x-api-key')?.trim();
-  if (xApiKey === expectedKey) return true;
-
-  try {
-    const url = new URL(request.url);
-    const queryKey =
-      url.searchParams.get('api_key') || url.searchParams.get('token');
-    if (queryKey === expectedKey) return true;
-  } catch {
-    // ignore malformed URL
+  if (!cachedServiceClient) {
+    cachedServiceClient = createClient(
+      config.supabaseUrl,
+      config.supabaseServiceRoleKey,
+      {
+        auth: {
+          persistSession: false,
+          autoRefreshToken: false,
+        },
+      },
+    );
   }
-
-  return false;
+  return cachedServiceClient;
 }
 
-let cachedManager: FinancesSupabaseManager | null = null;
+async function resolveManagerForRequest(
+  request: Request,
+  config: AppConfig,
+): Promise<
+  | { ok: true; db: FinancesSupabaseManager }
+  | { ok: false; status: number; code: number; message: string }
+> {
+  const token = extractRequestToken(request);
+  const hasMultiTenant = Boolean(config.supabaseServiceRoleKey);
+  const hasLegacyAuth = Boolean(
+    (config.mcpUserEmail && config.mcpUserPassword && config.supabaseAnonKey) ||
+      (config.supabaseServiceRoleKey && config.mcpUserId),
+  );
 
-function getDbManager(): { db: FinancesSupabaseManager; config: AppConfig } {
-  const config = loadVercelConfig();
-  if (!cachedManager) {
-    cachedManager = new FinancesSupabaseManager(config);
+  // 1. Multi-tenant user key path (keys generated inside Finances AI Settings: finai_u_...)
+  if (token && hasMultiTenant && token.startsWith('finai_u_')) {
+    const serviceClient = getServiceClient(config);
+    const keyHash = sha256Hex(token);
+
+    const { data: keyRow, error: keyErr } = await serviceClient
+      .from('mcp_api_keys')
+      .select('id, user_id, is_active')
+      .eq('key_hash', keyHash)
+      .eq('is_active', true)
+      .maybeSingle();
+
+    if (keyErr) {
+      return {
+        ok: false,
+        status: 500,
+        code: -32603,
+        message: `Erro ao validar chave MCP: ${keyErr.message}`,
+      };
+    }
+
+    if (!keyRow) {
+      return {
+        ok: false,
+        status: 401,
+        code: -32001,
+        message: 'Chave MCP inválida ou revogada. Gere uma nova chave em Configurações → Conectar IA (MCP).',
+      };
+    }
+
+    const { data: profile, error: profErr } = await serviceClient
+      .from('profiles')
+      .select('id, email, is_active, owner_id')
+      .eq('id', (keyRow as any).user_id)
+      .maybeSingle();
+
+    if (profErr || !profile) {
+      return {
+        ok: false,
+        status: 403,
+        code: -32002,
+        message: 'Usuário vinculado à chave MCP não encontrado.',
+      };
+    }
+
+    if ((profile as any).is_active === false) {
+      return {
+        ok: false,
+        status: 403,
+        code: -32002,
+        message: 'Conta desativada. Regularize o acesso para utilizar o servidor MCP.',
+      };
+    }
+
+    const effectiveUserId: string =
+      (profile as any).owner_id || (profile as any).id;
+
+    // Update last_used_at asynchronously (non-blocking)
+    serviceClient
+      .from('mcp_api_keys')
+      .update({ last_used_at: new Date().toISOString() })
+      .eq('id', (keyRow as any).id)
+      .then(() => {});
+
+    const userScopedDb = FinancesSupabaseManager.forResolvedUser(
+      config,
+      serviceClient,
+      effectiveUserId,
+      (profile as any).email || undefined,
+    );
+
+    return { ok: true, db: userScopedDb };
   }
-  return { db: cachedManager, config };
+
+  // 2. Legacy single-tenant fallback (MCP_HTTP_API_KEY + MCP_USER_EMAIL/PASSWORD)
+  if (hasLegacyAuth) {
+    if (config.httpApiKey && token !== config.httpApiKey) {
+      return {
+        ok: false,
+        status: 401,
+        code: -32001,
+        message:
+          'Não autorizado. Envie sua chave pessoal (finai_u_...) ou o token Bearer configurado.',
+      };
+    }
+    if (!cachedLegacyManager) {
+      cachedLegacyManager = new FinancesSupabaseManager(config);
+    }
+    return { ok: true, db: cachedLegacyManager };
+  }
+
+  // 3. Pure multi-tenant mode without a valid finai_u_ token
+  if (!token) {
+    return {
+      ok: false,
+      status: 401,
+      code: -32001,
+      message:
+        'Chave MCP ausente. Gere sua chave em Configurações → Conectar IA (MCP) e envie via Authorization: Bearer <chave>, x-api-key ou ?api_key=...',
+    };
+  }
+
+  return {
+    ok: false,
+    status: 401,
+    code: -32001,
+    message: 'Chave MCP inválida.',
+  };
 }
 
 export async function OPTIONS(): Promise<Response> {
@@ -118,10 +250,15 @@ export async function OPTIONS(): Promise<Response> {
 
 export async function GET(request: Request): Promise<Response> {
   const accept = request.headers.get('accept') || '';
-  // Healthcheck / discovery JSON for browsers and monitoring
   if (!accept.includes('text/event-stream')) {
-    const configured = Boolean(
-      (process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL) &&
+    const hasUrl = Boolean(
+      process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL,
+    );
+    const multiTenantEnabled = Boolean(
+      hasUrl && process.env.SUPABASE_SERVICE_ROLE_KEY,
+    );
+    const singleTenantConfigured = Boolean(
+      hasUrl &&
         ((process.env.MCP_USER_EMAIL && process.env.MCP_USER_PASSWORD) ||
           process.env.SUPABASE_SERVICE_ROLE_KEY),
     );
@@ -131,8 +268,11 @@ export async function GET(request: Request): Promise<Response> {
         service: 'finances-ai-mcp-server',
         transport: 'streamable-http',
         endpoint: '/mcp',
-        authProtected: Boolean(process.env.MCP_HTTP_API_KEY),
-        supabaseConfigured: configured,
+        authProtected: Boolean(
+          process.env.MCP_HTTP_API_KEY || multiTenantEnabled,
+        ),
+        supabaseConfigured: singleTenantConfigured || multiTenantEnabled,
+        multiTenantEnabled,
         timestamp: new Date().toISOString(),
       }),
       {
@@ -145,22 +285,23 @@ export async function GET(request: Request): Promise<Response> {
     );
   }
 
-  return jsonError(405, -32000, 'SSE GET não habilitado no modo stateless. Utilize POST /mcp.');
+  return jsonError(
+    405,
+    -32000,
+    'SSE GET não habilitado no modo stateless. Utilize POST /mcp.',
+  );
 }
 
 export async function POST(request: Request): Promise<Response> {
   try {
-    const { db, config } = getDbManager();
+    const config = loadVercelConfig();
+    const resolved = await resolveManagerForRequest(request, config);
 
-    if (!checkApiKey(request, config.httpApiKey)) {
-      return jsonError(
-        401,
-        -32001,
-        'Não autorizado. Envie Authorization: Bearer <MCP_HTTP_API_KEY>, header x-api-key ou ?api_key=...',
-      );
+    if (!resolved.ok) {
+      return jsonError(resolved.status, resolved.code, resolved.message);
     }
 
-    const server = createFinancesMcpServer(db);
+    const server = createFinancesMcpServer(resolved.db);
     const transport = new WebStandardStreamableHTTPServerTransport({
       sessionIdGenerator: undefined,
       enableJsonResponse: true,
@@ -171,7 +312,9 @@ export async function POST(request: Request): Promise<Response> {
     return withCors(response);
   } catch (err) {
     const message =
-      err instanceof Error ? err.message : 'Erro interno ao processar requisição MCP.';
+      err instanceof Error
+        ? err.message
+        : 'Erro interno ao processar requisição MCP.';
     console.error('[api/mcp][ERROR]', message);
     return jsonError(500, -32603, message);
   }

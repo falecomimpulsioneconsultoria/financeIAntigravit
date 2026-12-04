@@ -2,7 +2,7 @@ import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { AppConfig } from './config.js';
 import { logStderr } from './utils.js';
 
-export type AuthMode = 'user_auth' | 'service_role';
+export type AuthMode = 'user_auth' | 'service_role' | 'user_token';
 
 export interface SupabaseContext {
   client: SupabaseClient;
@@ -18,9 +18,27 @@ export class FinancesSupabaseManager {
   private cachedUserId: string | null = null;
   private cachedEmail: string | undefined;
   private sessionExpiresAt = 0;
+  private fixedContext: SupabaseContext | null = null;
 
-  constructor(config: AppConfig) {
+  constructor(config: AppConfig, fixedContext?: SupabaseContext) {
     this.config = config;
+    if (fixedContext) {
+      this.fixedContext = fixedContext;
+    }
+  }
+
+  public static forResolvedUser(
+    config: AppConfig,
+    client: SupabaseClient,
+    userId: string,
+    userEmail?: string,
+  ): FinancesSupabaseManager {
+    return new FinancesSupabaseManager(config, {
+      client,
+      userId,
+      authMode: 'user_token',
+      userEmail,
+    });
   }
 
   private async authenticateWithUserCredentials(): Promise<void> {
@@ -98,6 +116,15 @@ export class FinancesSupabaseManager {
   }
 
   public async getContext(overrideUserId?: string): Promise<SupabaseContext> {
+    if (this.fixedContext) {
+      if (overrideUserId && overrideUserId !== this.fixedContext.userId) {
+        throw new Error(
+          'Chave MCP de usuário não permite acessar dados de outro userId.',
+        );
+      }
+      return this.fixedContext;
+    }
+
     const hasUserCreds = Boolean(
       this.config.mcpUserEmail &&
         this.config.mcpUserPassword &&
