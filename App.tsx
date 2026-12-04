@@ -1390,9 +1390,9 @@ export default function App() {
                   <span className="text-sm font-medium">Configurações</span>
                   <span
                     className="ml-auto text-[10px] font-mono text-gray-400 bg-gray-100 px-1.5 py-0.5 rounded"
-                    title={`Commit Git: ${__APP_GIT_COMMIT__}`}
+                    title={`Versão ${__APP_VERSION__}`}
                   >
-                    {__APP_GIT_COMMIT__}
+                    v{__APP_VERSION__}
                   </span>
                 </>
               )}
