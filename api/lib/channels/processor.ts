@@ -2,7 +2,7 @@ import crypto from 'node:crypto';
 import { GoogleGenAI, Type } from '@google/genai';
 import { z } from 'zod';
 import { resolveGeminiApiKey } from './aiKeyResolver.js';
-import { getServiceSupabase } from './supabaseAdmin.js';
+import { getServiceSupabase, getSupabaseUrl } from './supabaseAdmin.js';
 import type {
   IncomingChannelMessage,
   OutgoingChannelReply,
@@ -416,6 +416,38 @@ async function handleConfirmPendingAction(
       summary: `${payload.type} ${formatBRL(payload.amount)} - ${payload.description}`,
     },
   ]);
+
+  // Notifica o frontend em tempo real via Supabase Realtime Broadcast REST API
+  // (funciona instantaneamente sem depender de RLS/publication do postgres_changes)
+  try {
+    const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY?.trim();
+    if (serviceRoleKey) {
+      await fetch(`${getSupabaseUrl()}/realtime/v1/api/broadcast`, {
+        method: 'POST',
+        headers: {
+          apikey: serviceRoleKey,
+          Authorization: `Bearer ${serviceRoleKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          messages: [
+            {
+              topic: `finances_sync_${effectiveUserId}`,
+              event: 'transaction_created',
+              payload: {
+                transactionId,
+                provider: channel.provider,
+                amount: payload.amount,
+                description: payload.description,
+              },
+            },
+          ],
+        }),
+      });
+    }
+  } catch (broadcastErr) {
+    console.warn('[channels/processor] Broadcast sync warning:', broadcastErr);
+  }
 
   const confirmLines = [
     '✅ *Lançamento salvo no Finances AI!*',
