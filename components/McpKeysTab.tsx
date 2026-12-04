@@ -11,8 +11,8 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
-  const [newlyCreatedKey, setNewlyCreatedKey] = useState<string | null>(null);
-  const [copiedField, setCopiedField] = useState<string | null>(null);
+  const [newlyCreatedUrl, setNewlyCreatedUrl] = useState<string | null>(null);
+  const [copied, setCopied] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
 
   const mcpBaseUrl =
@@ -29,7 +29,7 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
     } catch (err: any) {
       setErrorMsg(
         err?.message ||
-          'Não foi possível carregar suas chaves MCP. Verifique se a tabela mcp_api_keys foi criada no Supabase.',
+          'Não foi possível carregar suas conexões MCP.',
       );
     } finally {
       setLoading(false);
@@ -40,11 +40,11 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
     loadKeys();
   }, [userId]);
 
-  const handleCopy = async (value: string, fieldId: string) => {
+  const handleCopy = async (value: string) => {
     try {
       await navigator.clipboard.writeText(value);
-      setCopiedField(fieldId);
-      setTimeout(() => setCopiedField(null), 2000);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
     } catch {
       alert('Não foi possível copiar automaticamente. Selecione e copie manualmente.');
     }
@@ -57,20 +57,20 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
     try {
       const { key, plaintextKey } = await mcpKeyService.createKey(
         userId,
-        newKeyName || 'Gemini / Assistente IA',
+        newKeyName || 'Minha IA (MCP)',
       );
       setKeys((prev) => [key, ...prev]);
-      setNewlyCreatedKey(plaintextKey);
+      setNewlyCreatedUrl(`${mcpBaseUrl}?api_key=${plaintextKey}`);
       setNewKeyName('');
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Erro ao gerar chave MCP.');
+      setErrorMsg(err?.message || 'Erro ao gerar link de conexão MCP.');
     } finally {
       setCreating(false);
     }
   };
 
   const handleRevoke = async (id: string) => {
-    if (!window.confirm('Revogar esta chave? Qualquer assistente usando-a perderá o acesso imediatamente.')) {
+    if (!window.confirm('Revogar este acesso? A inteligência artificial conectada com este link perderá o acesso imediatamente.')) {
       return;
     }
     try {
@@ -79,19 +79,19 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
         prev.map((k) => (k.id === id ? { ...k, isActive: false } : k)),
       );
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Erro ao revogar chave.');
+      setErrorMsg(err?.message || 'Erro ao revogar acesso.');
     }
   };
 
   const handleDelete = async (id: string) => {
-    if (!window.confirm('Excluir permanentemente este registro de chave?')) {
+    if (!window.confirm('Excluir permanentemente este registro?')) {
       return;
     }
     try {
       await mcpKeyService.deleteKey(userId, id);
       setKeys((prev) => prev.filter((k) => k.id !== id));
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Erro ao excluir chave.');
+      setErrorMsg(err?.message || 'Erro ao excluir registro.');
     }
   };
 
@@ -109,46 +109,12 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
   return (
     <div className="space-y-6 animate-fade-in">
       <div>
-        <h3 className="text-lg font-bold text-gray-900">Conectar IA (Servidor MCP)</h3>
+        <h3 className="text-lg font-bold text-gray-900">Conectar IA (MCP)</h3>
         <p className="text-sm text-gray-500 mt-1">
-          O <strong>MCP (Model Context Protocol)</strong> é um padrão aberto. Sua chave pessoal funciona
-          em <strong>qualquer inteligência artificial compatível com MCP</strong> — como{' '}
-          <strong>Gemini</strong>, <strong>Claude Desktop</strong>, <strong>ChatGPT</strong>,{' '}
-          <strong>Cursor</strong>, <strong>Windsurf</strong>, <strong>Antigravity</strong> ou
-          automações (n8n, Make) — com isolamento total dos seus dados.
+          Conecte o Finances AI ao <strong>Gemini</strong>, <strong>Claude</strong>,{' '}
+          <strong>ChatGPT</strong>, <strong>Cursor</strong> ou qualquer outra inteligência
+          artificial compatível com MCP usando um link único e seguro da sua conta.
         </p>
-      </div>
-
-      {/* Universal AI Compatibility Card */}
-      <div className="p-4 bg-blue-50/70 rounded-xl border border-blue-100 space-y-2">
-        <div className="flex items-center gap-2 text-blue-900 font-semibold text-sm">
-          <svg className="w-4 h-4 text-blue-600 flex-shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13 16h-1v-4h-1m1-4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
-          </svg>
-          <span>Compatível com qualquer IA que suporte MCP (Streamable HTTP)</span>
-        </div>
-        <p className="text-xs text-blue-800 leading-relaxed">
-          Cada usuário possui sua própria chave privada. Ao conectar em qualquer assistente, basta
-          informar a <strong>URL do servidor</strong> abaixo e autenticar com sua chave via header{' '}
-          <code className="px-1.5 py-0.5 bg-white/80 rounded border border-blue-200 font-mono">
-            Authorization: Bearer &lt;sua-chave&gt;
-          </code>{' '}
-          (ou diretamente na URL com{' '}
-          <code className="px-1.5 py-0.5 bg-white/80 rounded border border-blue-200 font-mono">
-            ?api_key=&lt;sua-chave&gt;
-          </code>
-          ). Você pode gerar uma chave diferente para cada ferramenta e revogar quando quiser.
-        </p>
-        <div className="flex flex-wrap gap-1.5 pt-1">
-          {['Gemini', 'Claude Desktop', 'ChatGPT', 'Cursor', 'Windsurf', 'Antigravity', 'n8n / Make'].map((tool) => (
-            <span
-              key={tool}
-              className="px-2.5 py-0.5 text-xs font-medium bg-white text-blue-800 border border-blue-200 rounded-full"
-            >
-              {tool}
-            </span>
-          ))}
-        </div>
       </div>
 
       {errorMsg && (
@@ -157,118 +123,101 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
         </div>
       )}
 
-      {/* Endpoint Info */}
-      <div className="p-4 bg-slate-50 rounded-xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div className="min-w-0">
-          <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
-            URL do Servidor MCP (Streamable HTTP)
-          </p>
-          <p className="text-sm font-mono text-slate-800 truncate mt-0.5">{mcpBaseUrl}</p>
-        </div>
-        <button
-          type="button"
-          onClick={() => handleCopy(mcpBaseUrl, 'base-url')}
-          className="px-3 py-1.5 text-xs font-medium rounded-lg border border-slate-300 bg-white text-slate-700 hover:bg-slate-100 transition-colors flex-shrink-0"
-        >
-          {copiedField === 'base-url' ? 'Copiado!' : 'Copiar URL'}
-        </button>
+      {/* Step-by-step connection guide */}
+      <div className="p-5 bg-slate-50 rounded-xl border border-slate-200 space-y-3">
+        <h4 className="text-sm font-bold text-slate-800">
+          Como conectar sua Inteligência Artificial
+        </h4>
+        <ol className="space-y-2 text-sm text-slate-600 list-decimal list-inside">
+          <li>
+            Dê um nome abaixo (ex: <em>Gemini</em>) e clique em{' '}
+            <strong className="text-slate-800">Gerar Link de Conexão</strong>.
+          </li>
+          <li>
+            Clique em <strong className="text-slate-800">Copiar Link</strong> — ele já vem completo
+            com sua chave pessoal embutida.
+          </li>
+          <li>
+            Abra o aplicativo da sua Inteligência Artificial (como Gemini, Claude, ChatGPT ou
+            Cursor) e procure a opção de adicionar um{' '}
+            <strong className="text-slate-800">Servidor MCP</strong> (geralmente em{' '}
+            <em>Configurações</em>, <em>Integrações</em> ou <em>Conectores</em>).
+          </li>
+          <li>
+            Cole o <strong className="text-slate-800">link completo</strong> no campo de URL do
+            servidor e salve.
+          </li>
+        </ol>
       </div>
 
-      {/* Create Key Form */}
+      {/* Create Connection Link Form */}
       <form
         onSubmit={handleCreateKey}
         className="p-5 bg-white rounded-xl border border-gray-200 space-y-3"
       >
         <label className="block text-sm font-semibold text-gray-800">
-          Gerar nova chave pessoal MCP
+          Nova conexão MCP
         </label>
         <div className="flex flex-col sm:flex-row gap-3">
           <input
             type="text"
             value={newKeyName}
             onChange={(e) => setNewKeyName(e.target.value)}
-            placeholder="Ex: Gemini Pessoal, Cursor Trabalho..."
+            placeholder="Ex: Gemini Pessoal, Claude, Cursor..."
             className="flex-1 px-4 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
           <Button type="submit" disabled={creating}>
-            {creating ? 'Gerando...' : 'Gerar Chave MCP'}
+            {creating ? 'Gerando...' : 'Gerar Link de Conexão'}
           </Button>
         </div>
       </form>
 
-      {/* Newly Created Key Banner (shown only once) */}
-      {newlyCreatedKey && (
-        <div className="p-5 bg-emerald-50 border border-emerald-200 rounded-xl space-y-4">
+      {/* Newly Created Connection URL (single item, shown once) */}
+      {newlyCreatedUrl && (
+        <div className="p-5 bg-emerald-50 border border-emerald-200 rounded-xl space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div>
               <h4 className="text-sm font-bold text-emerald-900">
-                Chave gerada com sucesso! Copie e guarde agora.
+                Link de conexão gerado! Copie e cole na sua IA agora.
               </h4>
               <p className="text-xs text-emerald-800 mt-0.5">
-                Por segurança, armazenamos apenas o hash criptográfico. Esta chave não será exibida
-                novamente.
+                Por segurança, este link completo é exibido apenas uma vez. Se perder, basta gerar
+                outro.
               </p>
             </div>
             <button
               type="button"
-              onClick={() => setNewlyCreatedKey(null)}
+              onClick={() => setNewlyCreatedUrl(null)}
               className="text-xs text-emerald-700 hover:text-emerald-900 font-medium"
             >
               Fechar
             </button>
           </div>
 
-          <div className="space-y-2.5">
-            <div>
-              <span className="text-xs font-semibold text-emerald-900 block mb-1">
-                1. Chave / Bearer Token (use em Authorization: Bearer &lt;chave&gt;):
-              </span>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 px-3 py-2 bg-white border border-emerald-200 rounded-lg text-xs font-mono text-gray-800 break-all">
-                  {newlyCreatedKey}
-                </code>
-                <button
-                  type="button"
-                  onClick={() => handleCopy(newlyCreatedKey, 'new-key')}
-                  className="px-3 py-2 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 flex-shrink-0"
-                >
-                  {copiedField === 'new-key' ? 'Copiado!' : 'Copiar'}
-                </button>
-              </div>
-            </div>
-
-            <div>
-              <span className="text-xs font-semibold text-emerald-900 block mb-1">
-                2. URL direta com chave (para clientes sem campo de Header):
-              </span>
-              <div className="flex items-center gap-2">
-                <code className="flex-1 px-3 py-2 bg-white border border-emerald-200 rounded-lg text-xs font-mono text-gray-800 break-all">
-                  {`${mcpBaseUrl}?api_key=${newlyCreatedKey}`}
-                </code>
-                <button
-                  type="button"
-                  onClick={() =>
-                    handleCopy(`${mcpBaseUrl}?api_key=${newlyCreatedKey}`, 'new-url')
-                  }
-                  className="px-3 py-2 text-xs font-semibold rounded-lg bg-slate-800 text-white hover:bg-slate-900 flex-shrink-0"
-                >
-                  {copiedField === 'new-url' ? 'Copiado!' : 'Copiar URL'}
-                </button>
-              </div>
-            </div>
+          <div className="flex items-center gap-2">
+            <code className="flex-1 px-3 py-2.5 bg-white border border-emerald-200 rounded-lg text-xs font-mono text-gray-800 break-all">
+              {newlyCreatedUrl}
+            </code>
+            <button
+              type="button"
+              onClick={() => handleCopy(newlyCreatedUrl)}
+              className="px-4 py-2.5 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition-colors flex-shrink-0"
+            >
+              {copied ? 'Copiado!' : 'Copiar Link'}
+            </button>
           </div>
         </div>
       )}
 
-      {/* Existing Keys List */}
+      {/* Existing Connections List */}
       <div className="space-y-3">
-        <h4 className="text-sm font-bold text-gray-800">Suas chaves cadastradas</h4>
+        <h4 className="text-sm font-bold text-gray-800">Suas conexões ativas</h4>
         {loading ? (
-          <p className="text-sm text-gray-500">Carregando chaves...</p>
+          <p className="text-sm text-gray-500">Carregando conexões...</p>
         ) : keys.length === 0 ? (
           <div className="p-6 text-center bg-gray-50 rounded-xl border border-dashed border-gray-200 text-sm text-gray-500">
-            Nenhuma chave MCP gerada ainda. Crie sua primeira chave acima para conectar um
-            assistente de IA.
+            Nenhuma conexão gerada ainda. Clique em <strong>Gerar Link de Conexão</strong> acima
+            para conectar sua IA.
           </div>
         ) : (
           <div className="divide-y divide-gray-100 border border-gray-200 rounded-xl overflow-hidden">
