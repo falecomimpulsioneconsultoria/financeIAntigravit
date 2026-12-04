@@ -40,10 +40,15 @@ export interface PendingTransactionPayload {
   status: 'PAID' | 'PENDING';
   categoryId: string | null;
   categoryName: string;
-  accountId: string;
+  categoryConfirmed?: boolean;
+  accountId: string | null;
   accountName: string;
+  contactId: string | null;
+  contactName: string | null;
   paymentMethodId: string | null;
   paymentMethodName: string | null;
   observation?: string | null;
+  missingFields?: string[];
+  reviewQuestions?: string[];
   sourceMessageType: ChannelMessageType;
 }

@@ -10,7 +10,12 @@ import type {
 } from './types.js';
 
 const AiExtractionSchema = z.object({
-  intent: z.enum(['CREATE_TRANSACTION', 'QUERY_SUMMARY', 'UNKNOWN']),
+  intent: z.enum([
+    'CREATE_TRANSACTION',
+    'UPDATE_PENDING',
+    'QUERY_SUMMARY',
+    'UNKNOWN',
+  ]),
   description: z.string().optional().nullable(),
   amount: z.number().positive().optional().nullable(),
   type: z.enum(['INCOME', 'EXPENSE']).optional().nullable(),
@@ -21,9 +26,15 @@ const AiExtractionSchema = z.object({
     .nullable(),
   status: z.enum(['PAID', 'PENDING']).optional().nullable(),
   categoryId: z.string().optional().nullable(),
+  categoryConfirmed: z.boolean().optional().nullable(),
   accountId: z.string().optional().nullable(),
+  contactId: z.string().optional().nullable(),
+  contactNameMentioned: z.string().optional().nullable(),
+  clearContact: z.boolean().optional().nullable(),
   paymentMethodId: z.string().optional().nullable(),
   observation: z.string().optional().nullable(),
+  missingFields: z.array(z.string()).optional().nullable(),
+  reviewQuestions: z.array(z.string()).optional().nullable(),
   summaryPeriod: z.enum(['TODAY', 'MONTH']).optional().nullable(),
   clarificationMessage: z.string().optional().nullable(),
 });
@@ -37,6 +48,14 @@ interface ChannelRow {
   external_chat_id: string | null;
   external_username: string | null;
   is_active: boolean;
+}
+
+interface PendingActionRow {
+  id: string;
+  user_id: string;
+  payload: PendingTransactionPayload;
+  status: string;
+  expires_at: string;
 }
 
 function formatBRL(value: number): string {
@@ -82,13 +101,13 @@ function buildHelpReply(isLinked: boolean): OutgoingChannelReply {
       '🤖 *Assistente Finances AI — Como usar:*',
       '',
       'Você pode me enviar:',
-      '• 💬 *Texto:* _"Almoço 45,90 no Pix"_ ou _"Recebi 1500 de freela"_',
+      '• 💬 *Texto:* _"Almoço 45,90 na conta Inter no Pix"_ ou _"Recebi 1500 de freela"_',
       '• 🎙️ *Áudio:* grave uma mensagem de voz descrevendo o gasto ou ganho',
       '• 🖼️ *Foto:* foto de cupom fiscal ou comprovante',
       '• 📄 *PDF:* comprovante bancário, Pix ou boleto em PDF',
       '• 📊 *Consultas:* _"Quanto gastei esse mês?"_ ou `/resumo`',
       '',
-      'Antes de salvar qualquer lançamento, sempre mostro o *resumo* para você confirmar.',
+      'Antes de salvar, sempre mostro o *resumo*, pergunto sobre *conta, fornecedor e categoria* pendentes e você pode responder ajustando qualquer detalhe antes de confirmar.',
     ].join('\n'),
   };
 }
@@ -96,29 +115,101 @@ function buildHelpReply(isLinked: boolean): OutgoingChannelReply {
 function buildTransactionSummaryMessage(
   payload: PendingTransactionPayload,
   pendingId: string,
+  accountNames: string[],
 ): OutgoingChannelReply {
   const typeLabel = payload.type === 'INCOME' ? '🟢 Receita' : '🔴 Despesa';
   const statusLabel = payload.status === 'PAID' ? 'Pago' : 'Pendente';
+  const hasAccount = Boolean(payload.accountId);
+
+  const categoryText = payload.categoryId
+    ? payload.categoryConfirmed
+      ? payload.categoryName
+      : `${payload.categoryName} _(sugerida — confirme se está correta)_`
+    : '⚠️ Não definida';
+
+  const accountText = hasAccount
+    ? payload.accountName
+    : '⚠️ Pendente (obrigatório informar)';
+
+  const contactText = payload.contactId
+    ? payload.contactName || 'Vinculado'
+    : payload.contactName
+      ? `${payload.contactName} _(não encontrado no cadastro)_`
+      : 'Não informado';
 
   const lines = [
-    '📝 *Resumo do lançamento — confirme para salvar:*',
+    hasAccount
+      ? '📝 *Resumo do lançamento — revise e confirme:*'
+      : '📝 *Rascunho do lançamento — faltam dados obrigatórios:*',
     '',
     `• *Tipo:* ${typeLabel}`,
     `• *Descrição:* ${payload.description}`,
     `• *Valor:* ${formatBRL(payload.amount)}`,
     `• *Data:* ${formatDateBR(payload.date)}`,
-    `• *Categoria:* ${payload.categoryName}`,
-    `• *Conta:* ${payload.accountName}`,
+    `• *Conta:* ${accountText}`,
+    `• *Categoria:* ${categoryText}`,
+    `• *Fornecedor / Cliente:* ${contactText}`,
   ];
 
   if (payload.paymentMethodName) {
     lines.push(`• *Forma de pagamento:* ${payload.paymentMethodName}`);
+  } else {
+    lines.push('• *Forma de pagamento:* Não informada');
   }
+
   lines.push(`• *Status:* ${statusLabel}`);
   if (payload.observation) {
     lines.push(`• *Obs.:* ${payload.observation}`);
   }
-  lines.push('', 'Deseja salvar no *Finances AI*? _(Toque nos botões abaixo ou responda "sim" / "não")_');
+
+  const questions: string[] = [];
+  if (!hasAccount) {
+    const options =
+      accountNames.length > 0 ? ` (${accountNames.slice(0, 6).join(', ')})` : '';
+    questions.push(`Qual *conta* devo usar?${options}`);
+  }
+  if (!payload.categoryId) {
+    questions.push('Qual *categoria* deseja atribuir?');
+  } else if (!payload.categoryConfirmed) {
+    questions.push(`A categoria *${payload.categoryName}* está correta?`);
+  }
+  if (!payload.contactId && !payload.contactName) {
+    questions.push(
+      'Deseja informar algum *fornecedor/cliente* ou posso deixar sem?',
+    );
+  }
+
+  if (payload.reviewQuestions && payload.reviewQuestions.length > 0) {
+    for (const q of payload.reviewQuestions) {
+      const cleaned = q.trim();
+      if (cleaned && !questions.some((existing) => existing.toLowerCase() === cleaned.toLowerCase())) {
+        questions.push(cleaned);
+      }
+    }
+  }
+
+  if (questions.length > 0) {
+    lines.push('', '❓ *Antes de finalizar, confirme ou responda aqui:*');
+    for (const q of questions.slice(0, 4)) {
+      lines.push(`• ${q}`);
+    }
+  }
+
+  if (!hasAccount) {
+    lines.push(
+      '',
+      '💬 _Responda informando a conta (e qualquer ajuste de categoria/fornecedor) para liberar a confirmação._',
+    );
+    return {
+      text: lines.join('\n'),
+      buttons: [{ label: '❌ Cancelar', action: `cancel:${pendingId}` }],
+    };
+  }
+
+  lines.push(
+    '',
+    '💬 _Se quiser corrigir conta, categoria, fornecedor ou qualquer campo, basta responder aqui. Se estiver tudo certo, confirme abaixo ou responda "sim":_',
+  );
 
   return {
     text: lines.join('\n'),
@@ -177,7 +268,6 @@ async function handleLinkCommand(
     };
   }
 
-  // Desvincula este chat de qualquer outro registro antigo do mesmo provider
   await supabase
     .from('messaging_channels')
     .update({
@@ -224,7 +314,7 @@ async function handleLinkCommand(
       '✅ *Conta vinculada com sucesso ao Finances AI!*',
       '',
       'Agora você já pode enviar *texto*, *áudio*, *foto* ou *PDF* de comprovantes.',
-      'Sempre vou mostrar um resumo e pedir sua confirmação antes de salvar.',
+      'Sempre vou mostrar um resumo, confirmar dados pendentes (conta, categoria, fornecedor) e pedir sua confirmação antes de salvar.',
     ].join('\n'),
   };
 }
@@ -266,8 +356,25 @@ async function handleConfirmPendingAction(
   }
 
   const payload = pending.payload as PendingTransactionPayload;
+  if (!payload.accountId) {
+    return {
+      text: '⚠️ Ainda falta informar a *conta* antes de salvar. Responda com o nome da conta desejada (ex: _"Conta Inter"_).',
+    };
+  }
+
   const effectiveUserId = await resolveEffectiveFinancialUserId(channel.user_id);
   const transactionId = crypto.randomUUID();
+
+  const observationParts: string[] = [];
+  if (payload.observation) observationParts.push(payload.observation);
+  if (!payload.contactId && payload.contactName) {
+    observationParts.push(`Fornecedor/Cliente informado: ${payload.contactName}`);
+  }
+  if (observationParts.length === 0) {
+    observationParts.push(
+      `Registrado via ${channel.provider === 'telegram' ? 'Telegram' : 'WhatsApp'}`,
+    );
+  }
 
   const { error: insertError } = await supabase.from('transactions').insert([
     {
@@ -282,9 +389,8 @@ async function handleConfirmPendingAction(
       category_id: payload.categoryId,
       account_id: payload.accountId,
       payment_method_id: payload.paymentMethodId,
-      observation:
-        payload.observation ||
-        `Registrado via ${channel.provider === 'telegram' ? 'Telegram' : 'WhatsApp'}`,
+      contact_id: payload.contactId,
+      observation: observationParts.join(' | '),
     },
   ]);
 
@@ -311,14 +417,17 @@ async function handleConfirmPendingAction(
     },
   ]);
 
-  return {
-    text: [
-      '✅ *Lançamento salvo no Finances AI!*',
-      '',
-      `• *${payload.description}* — *${formatBRL(payload.amount)}*`,
-      `• ${payload.categoryName} | ${payload.accountName} | ${formatDateBR(payload.date)}`,
-    ].join('\n'),
-  };
+  const confirmLines = [
+    '✅ *Lançamento salvo no Finances AI!*',
+    '',
+    `• *${payload.description}* — *${formatBRL(payload.amount)}*`,
+    `• ${payload.categoryName} | ${payload.accountName} | ${formatDateBR(payload.date)}`,
+  ];
+  if (payload.contactName) {
+    confirmLines.push(`• *Fornecedor/Cliente:* ${payload.contactName}`);
+  }
+
+  return { text: confirmLines.join('\n') };
 }
 
 async function handleCancelPendingAction(
@@ -431,28 +540,44 @@ async function extractWithGemini(
   accounts: Array<{ id: string; name: string; type?: string }>,
   categories: Array<{ id: string; name: string; type: string }>,
   paymentMethods: Array<{ id: string; name: string }>,
+  contacts: Array<{
+    id: string;
+    fantasy_name: string;
+    legal_name?: string | null;
+    labels?: string[] | null;
+  }>,
+  activePending: PendingTransactionPayload | null,
 ): Promise<AiExtraction> {
   const ai = new GoogleGenAI({ apiKey });
   const model = process.env.GEMINI_CHANNEL_MODEL?.trim() || 'gemini-2.5-flash';
   const todayIso = getTodayIsoBrazil();
 
   const systemInstruction = [
-    'Você é o assistente financeiro do Finances AI.',
+    'Você é o assistente financeiro rigoroso e prestativo do Finances AI.',
     `A data atual no Brasil é ${todayIso}.`,
     'Analise a mensagem do usuário (que pode conter texto, áudio, imagem ou PDF de comprovante/boleto/nota fiscal).',
-    'Determine se o usuário quer:',
-    '1) CREATE_TRANSACTION: registrar uma receita ou despesa.',
-    '2) QUERY_SUMMARY: consultar saldo, receitas ou despesas (hoje ou mês).',
-    '3) UNKNOWN: não é possível identificar valor/intenção financeira clara (preencha clarificationMessage em português).',
     '',
-    'Regras para CREATE_TRANSACTION:',
-    '- Extraia amount (número positivo, ex: 45.90), description (curta e clara em português), type ("INCOME" ou "EXPENSE"), date ("YYYY-MM-DD", padrão hoje se não informado), status ("PAID" se já pago/comprovante ou "PENDING" se boleto a vencer/futuro).',
-    '- Escolha os IDs mais adequados usando EXCLUSIVAMENTE as listas fornecidas abaixo:',
+    'Intenções possíveis:',
+    '1) UPDATE_PENDING: quando existir um RASCUNHO_PENDENTE abaixo e o usuário estiver respondendo para informar, corrigir ou confirmar dados desse rascunho (ex: informar conta, trocar categoria, informar fornecedor/cliente, mudar forma de pagamento, mudar data/valor/status, dizer "sem fornecedor" ou "categoria está certa"). Retorne TODOS os campos finais mesclados (mantendo o que já estava no rascunho e atualizando o que o usuário informou).',
+    '2) CREATE_TRANSACTION: quando o usuário estiver enviando um NOVO lançamento financeiro (receita ou despesa).',
+    '3) QUERY_SUMMARY: quando o usuário quiser consultar saldo, receitas ou despesas (hoje ou mês).',
+    '4) UNKNOWN: quando não for possível identificar intenção financeira clara (preencha clarificationMessage em português).',
+    '',
+    'REGRAS DE VALIDAÇÃO OBRIGATÓRIA (MUITO IMPORTANTES):',
+    '- CONTA (accountId): NUNCA chute uma conta se o usuário tiver mais de 1 conta e NÃO tiver mencionado qual conta usou! Nesse caso retorne accountId: null e inclua "account" em missingFields. (Se o usuário tiver apenas 1 conta cadastrada, você pode preenchê-la).',
+    '- CATEGORIA (categoryId): sugira o categoryId mais provável da lista CATEGORIAS. Marque categoryConfirmed = true SOMENTE se o usuário citou ou confirmou explicitamente a categoria; caso seja uma sugestão sua, marque categoryConfirmed = false para o bot pedir confirmação.',
+    '- FORNECEDOR / CLIENTE (contactId): procure na lista CONTATOS por fantasy_name ou legal_name. Se encontrar, preencha contactId. Se o usuário ou comprovante mencionar um nome que não está na lista, retorne contactId: null e preencha contactNameMentioned com esse nome. Se o usuário disser "sem fornecedor" ou "nenhum", marque clearContact: true.',
+    '- FORMA DE PAGAMENTO (paymentMethodId): só preencha se mencionada ou evidente no comprovante (ex: Pix, Cartão, Boleto).',
+    '- reviewQuestions: liste perguntas curtas e objetivas em português APENAS para dados realmente ambíguos ou importantes que ainda precisam de confirmação do usuário (ex: se ficou dúvida entre duas contas ou se um boleto ainda está pendente). Não repita perguntas óbvias se já estiver tudo claro.',
+    '',
+    'Use EXCLUSIVAMENTE os IDs das listas abaixo:',
     `CONTAS: ${JSON.stringify(accounts)}`,
     `CATEGORIAS: ${JSON.stringify(categories)}`,
     `FORMAS_PAGAMENTO: ${JSON.stringify(paymentMethods)}`,
-    '- Se nenhuma categoria/forma de pagamento encaixar com certeza, retorne null para o respectivo ID.',
-    '- Para accountId, escolha a conta mencionada ou a primeira conta disponível se não especificada.',
+    `CONTATOS: ${JSON.stringify(contacts)}`,
+    activePending
+      ? `RASCUNHO_PENDENTE_ATUAL: ${JSON.stringify(activePending)}`
+      : 'RASCUNHO_PENDENTE_ATUAL: null',
   ].join('\n');
 
   const parts: Array<
@@ -486,7 +611,12 @@ async function extractWithGemini(
         properties: {
           intent: {
             type: Type.STRING,
-            enum: ['CREATE_TRANSACTION', 'QUERY_SUMMARY', 'UNKNOWN'],
+            enum: [
+              'CREATE_TRANSACTION',
+              'UPDATE_PENDING',
+              'QUERY_SUMMARY',
+              'UNKNOWN',
+            ],
           },
           description: { type: Type.STRING, nullable: true },
           amount: { type: Type.NUMBER, nullable: true },
@@ -494,9 +624,23 @@ async function extractWithGemini(
           date: { type: Type.STRING, nullable: true },
           status: { type: Type.STRING, enum: ['PAID', 'PENDING'], nullable: true },
           categoryId: { type: Type.STRING, nullable: true },
+          categoryConfirmed: { type: Type.BOOLEAN, nullable: true },
           accountId: { type: Type.STRING, nullable: true },
+          contactId: { type: Type.STRING, nullable: true },
+          contactNameMentioned: { type: Type.STRING, nullable: true },
+          clearContact: { type: Type.BOOLEAN, nullable: true },
           paymentMethodId: { type: Type.STRING, nullable: true },
           observation: { type: Type.STRING, nullable: true },
+          missingFields: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            nullable: true,
+          },
+          reviewQuestions: {
+            type: Type.ARRAY,
+            items: { type: Type.STRING },
+            nullable: true,
+          },
           summaryPeriod: {
             type: Type.STRING,
             enum: ['TODAY', 'MONTH'],
@@ -541,7 +685,6 @@ export async function processIncomingChannelMessage(
     return buildHelpReply(false);
   }
 
-  // Atualiza timestamp de última interação
   await supabase
     .from('messaging_channels')
     .update({
@@ -571,27 +714,36 @@ export async function processIncomingChannelMessage(
     return handleQuerySummary(channel, 'MONTH');
   }
 
+  // Buscar rascunho pendente mais recente (não expirado)
+  const nowIso = new Date().toISOString();
+  const { data: latestPendingData } = await supabase
+    .from('messaging_pending_actions')
+    .select('id, user_id, payload, status, expires_at')
+    .eq('channel_id', channel.id)
+    .eq('status', 'PENDING')
+    .gt('expires_at', nowIso)
+    .order('created_at', { ascending: false })
+    .limit(1)
+    .maybeSingle();
+
+  const latestPending = (latestPendingData as PendingActionRow | null) || null;
+
   // 5. Confirmação ou cancelamento por texto ("sim" / "não") para o último rascunho pendente
-  if (!incoming.media && trimmedText) {
-    const normalized = trimmedText.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const isConfirmText = /^(sim|s|confirmar|confirmo|salvar|ok|pode salvar)$/.test(normalized);
+  if (!incoming.media && trimmedText && latestPending) {
+    const normalized = trimmedText
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '');
+    const isConfirmText = /^(sim|s|confirmar|confirmo|salvar|ok|pode salvar|tudo certo)$/.test(
+      normalized,
+    );
     const isCancelText = /^(nao|n|cancelar|cancela|descartar)$/.test(normalized);
 
-    if (isConfirmText || isCancelText) {
-      const { data: latestPending } = await supabase
-        .from('messaging_pending_actions')
-        .select('id')
-        .eq('channel_id', channel.id)
-        .eq('status', 'PENDING')
-        .order('created_at', { ascending: false })
-        .limit(1)
-        .maybeSingle();
-
-      if (latestPending) {
-        return isConfirmText
-          ? handleConfirmPendingAction(channel, latestPending.id)
-          : handleCancelPendingAction(channel, latestPending.id);
-      }
+    if (isConfirmText) {
+      return handleConfirmPendingAction(channel, latestPending.id);
+    }
+    if (isCancelText) {
+      return handleCancelPendingAction(channel, latestPending.id);
     }
   }
 
@@ -601,27 +753,43 @@ export async function processIncomingChannelMessage(
     return { text: keyResolution.userMessage };
   }
 
-  // 7. Buscar contexto financeiro do usuário (contas, categorias, formas de pagamento)
+  // 7. Buscar contexto financeiro do usuário (contas, categorias, formas de pagamento e contatos/fornecedores)
   const effectiveUserId = await resolveEffectiveFinancialUserId(channel.user_id);
-  const [{ data: accounts }, { data: categories }, { data: paymentMethods }] =
-    await Promise.all([
-      supabase
-        .from('accounts')
-        .select('id, name, type')
-        .eq('user_id', effectiveUserId),
-      supabase
-        .from('categories')
-        .select('id, name, type')
-        .eq('user_id', effectiveUserId),
-      supabase
-        .from('payment_methods')
-        .select('id, name')
-        .eq('user_id', effectiveUserId),
-    ]);
+  const [
+    { data: accounts },
+    { data: categories },
+    { data: paymentMethods },
+    { data: contacts },
+  ] = await Promise.all([
+    supabase
+      .from('accounts')
+      .select('id, name, type')
+      .eq('user_id', effectiveUserId),
+    supabase
+      .from('categories')
+      .select('id, name, type')
+      .eq('user_id', effectiveUserId),
+    supabase
+      .from('payment_methods')
+      .select('id, name')
+      .eq('user_id', effectiveUserId),
+    supabase
+      .from('contacts')
+      .select('id, fantasy_name, legal_name, labels')
+      .eq('user_id', effectiveUserId)
+      .eq('is_active', true)
+      .limit(150),
+  ]);
 
   const accountList = (accounts || []) as Array<{ id: string; name: string; type?: string }>;
   const categoryList = (categories || []) as Array<{ id: string; name: string; type: string }>;
   const paymentMethodList = (paymentMethods || []) as Array<{ id: string; name: string }>;
+  const contactList = (contacts || []) as Array<{
+    id: string;
+    fantasy_name: string;
+    legal_name?: string | null;
+    labels?: string[] | null;
+  }>;
 
   // 8. Extrair intenção e dados com Gemini (texto, áudio, imagem ou PDF)
   let extracted: AiExtraction;
@@ -632,6 +800,8 @@ export async function processIncomingChannelMessage(
       accountList,
       categoryList,
       paymentMethodList,
+      contactList,
+      latestPending ? latestPending.payload : null,
     );
   } catch (err: any) {
     const message = err?.message || 'Erro desconhecido';
@@ -652,15 +822,29 @@ export async function processIncomingChannelMessage(
     );
   }
 
+  const isUpdatingPending =
+    extracted.intent === 'UPDATE_PENDING' && Boolean(latestPending);
+
   if (
-    extracted.intent !== 'CREATE_TRANSACTION' ||
-    !extracted.amount ||
-    !extracted.description
+    extracted.intent !== 'CREATE_TRANSACTION' &&
+    !isUpdatingPending
   ) {
     return {
       text:
         extracted.clarificationMessage ||
-        '🤔 Não consegui identificar o valor e a descrição do lançamento. Exemplo: _"Almoço 45 reais no Pix"_ ou envie um áudio, foto ou PDF do comprovante.',
+        '🤔 Não consegui identificar o valor e a descrição do lançamento. Exemplo: _"Almoço 45 reais na conta Inter no Pix"_ ou envie um áudio, foto ou PDF do comprovante.',
+    };
+  }
+
+  const base = isUpdatingPending ? latestPending!.payload : null;
+  const finalDescription = (extracted.description ?? base?.description ?? '').trim();
+  const finalAmount = extracted.amount ?? base?.amount ?? null;
+
+  if (!finalAmount || !finalDescription) {
+    return {
+      text:
+        extracted.clarificationMessage ||
+        '🤔 Não consegui identificar o valor e a descrição do lançamento. Exemplo: _"Almoço 45 reais na conta Inter no Pix"_.',
     };
   }
 
@@ -670,38 +854,121 @@ export async function processIncomingChannelMessage(
     };
   }
 
-  const matchedAccount =
-    accountList.find((a) => a.id === extracted.accountId) || accountList[0];
-  const matchedCategory =
-    categoryList.find((c) => c.id === extracted.categoryId) || null;
-  const matchedPaymentMethod =
-    paymentMethodList.find((p) => p.id === extracted.paymentMethodId) || null;
+  // Resolver conta (não chuta quando há mais de 1 conta e o usuário não informou)
+  const candidateAccountId =
+    extracted.accountId !== undefined
+      ? extracted.accountId
+      : base?.accountId ?? null;
+  let matchedAccount = candidateAccountId
+    ? accountList.find((a) => a.id === candidateAccountId) || null
+    : null;
+  if (!matchedAccount && accountList.length === 1) {
+    matchedAccount = accountList[0];
+  }
+
+  // Resolver categoria
+  const candidateCategoryId =
+    extracted.categoryId !== undefined
+      ? extracted.categoryId
+      : base?.categoryId ?? null;
+  const matchedCategory = candidateCategoryId
+    ? categoryList.find((c) => c.id === candidateCategoryId) || null
+    : null;
+
+  const categoryConfirmed =
+    extracted.categoryConfirmed !== undefined && extracted.categoryConfirmed !== null
+      ? extracted.categoryConfirmed
+      : isUpdatingPending && matchedCategory && matchedCategory.id === base?.categoryId
+        ? Boolean(base?.categoryConfirmed)
+        : false;
+
+  // Resolver forma de pagamento
+  const candidatePaymentMethodId =
+    extracted.paymentMethodId !== undefined
+      ? extracted.paymentMethodId
+      : base?.paymentMethodId ?? null;
+  const matchedPaymentMethod = candidatePaymentMethodId
+    ? paymentMethodList.find((p) => p.id === candidatePaymentMethodId) || null
+    : null;
+
+  // Resolver contato / fornecedor
+  let finalContactId: string | null = base?.contactId ?? null;
+  let finalContactName: string | null = base?.contactName ?? null;
+  if (extracted.clearContact) {
+    finalContactId = null;
+    finalContactName = null;
+  } else if (extracted.contactId) {
+    const matchedContact = contactList.find((c) => c.id === extracted.contactId);
+    if (matchedContact) {
+      finalContactId = matchedContact.id;
+      finalContactName = matchedContact.fantasy_name;
+    }
+  } else if (extracted.contactNameMentioned?.trim()) {
+    finalContactId = null;
+    finalContactName = extracted.contactNameMentioned.trim();
+  }
 
   const pendingPayload: PendingTransactionPayload = {
-    description: extracted.description.trim(),
-    amount: Number(extracted.amount.toFixed(2)),
-    type: extracted.type === 'INCOME' ? 'INCOME' : 'EXPENSE',
-    date: extracted.date || getTodayIsoBrazil(),
-    status: extracted.status === 'PENDING' ? 'PENDING' : 'PAID',
+    description: finalDescription,
+    amount: Number(finalAmount.toFixed(2)),
+    type:
+      extracted.type === 'INCOME' || extracted.type === 'EXPENSE'
+        ? extracted.type
+        : base?.type || 'EXPENSE',
+    date: extracted.date || base?.date || getTodayIsoBrazil(),
+    status:
+      extracted.status === 'PAID' || extracted.status === 'PENDING'
+        ? extracted.status
+        : base?.status || 'PAID',
     categoryId: matchedCategory ? matchedCategory.id : null,
     categoryName: matchedCategory ? matchedCategory.name : 'Sem categoria',
-    accountId: matchedAccount.id,
-    accountName: matchedAccount.name,
+    categoryConfirmed,
+    accountId: matchedAccount ? matchedAccount.id : null,
+    accountName: matchedAccount ? matchedAccount.name : 'Não informada',
+    contactId: finalContactId,
+    contactName: finalContactName,
     paymentMethodId: matchedPaymentMethod ? matchedPaymentMethod.id : null,
     paymentMethodName: matchedPaymentMethod ? matchedPaymentMethod.name : null,
-    observation: extracted.observation || null,
-    sourceMessageType: incoming.messageType,
+    observation:
+      extracted.observation !== undefined
+        ? extracted.observation
+        : base?.observation ?? null,
+    missingFields: extracted.missingFields || [],
+    reviewQuestions: extracted.reviewQuestions || [],
+    sourceMessageType: base?.sourceMessageType || incoming.messageType,
   };
 
-  // Cancela rascunhos pendentes anteriores do mesmo canal para evitar ambiguidade
-  const nowIso = new Date().toISOString();
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+
+  if (isUpdatingPending && latestPending) {
+    const { error: updateErr } = await supabase
+      .from('messaging_pending_actions')
+      .update({
+        payload: pendingPayload,
+        expires_at: expiresAt,
+      })
+      .eq('id', latestPending.id);
+
+    if (updateErr) {
+      return {
+        text: '❌ Erro ao atualizar o resumo do lançamento. Tente novamente.',
+      };
+    }
+
+    return buildTransactionSummaryMessage(
+      pendingPayload,
+      latestPending.id,
+      accountList.map((a) => a.name),
+    );
+  }
+
+  // Novo lançamento: cancela rascunhos pendentes anteriores do mesmo canal
   await supabase
     .from('messaging_pending_actions')
     .update({ status: 'CANCELLED', resolved_at: nowIso })
     .eq('channel_id', channel.id)
     .eq('status', 'PENDING');
 
-  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
   const { data: createdPending, error: pendingError } = await supabase
     .from('messaging_pending_actions')
     .insert([
@@ -723,5 +990,9 @@ export async function processIncomingChannelMessage(
     };
   }
 
-  return buildTransactionSummaryMessage(pendingPayload, createdPending.id);
+  return buildTransactionSummaryMessage(
+    pendingPayload,
+    createdPending.id,
+    accountList.map((a) => a.name),
+  );
 }
