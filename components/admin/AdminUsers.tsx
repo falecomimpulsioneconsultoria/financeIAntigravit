@@ -1,6 +1,6 @@
 
 import React, { useState, useEffect, useMemo } from 'react';
-import { User, Plan, PaymentStatus } from '../../types';
+import { User, Plan, PaymentStatus, AiKeyPolicy } from '../../types';
 import { authService } from '../../services/authService';
 import { dataService } from '../../services/dataService';
 import { useSubscriptionManager } from '../../controllers/SubscriptionController';
@@ -24,6 +24,7 @@ const ClientManagementView: React.FC<ClientManagementViewProps> = ({ user, onClo
     const [document, setDocument] = useState(user.document || '');
     const [role, setRole] = useState(user.role);
     const [planId, setPlanId] = useState(user.planId || '');
+    const [aiKeyPolicyOverride, setAiKeyPolicyOverride] = useState<AiKeyPolicy | ''>(user.aiKeyPolicyOverride || '');
     const [paymentStatus, setPaymentStatus] = useState(user.paymentStatus);
     const [expirationDate, setExpirationDate] = useState(user.expirationDate.split('T')[0]);
     const [subscriptionPrice, setSubscriptionPrice] = useState(user.subscriptionPrice || 0);
@@ -85,6 +86,7 @@ const ClientManagementView: React.FC<ClientManagementViewProps> = ({ user, onClo
                 document,
                 role,
                 planId,
+                aiKeyPolicyOverride: aiKeyPolicyOverride || null,
                 paymentStatus,
                 expirationDate: new Date(expirationDate).toISOString(),
                 subscriptionPrice
@@ -210,6 +212,25 @@ const ClientManagementView: React.FC<ClientManagementViewProps> = ({ user, onClo
                                         <option key={p.id} value={p.id}>{p.name.toUpperCase()}</option>
                                     ))}
                                 </select>
+                            </div>
+
+                            <div className="p-6 bg-blue-50/70 border border-blue-100 rounded-[1.5rem] transition-colors">
+                                <label className="block text-[10px] font-black text-blue-600 uppercase tracking-widest mb-2">
+                                    Chave de IA (Telegram / WhatsApp)
+                                </label>
+                                <select
+                                    value={aiKeyPolicyOverride}
+                                    onChange={e => setAiKeyPolicyOverride(e.target.value as AiKeyPolicy | '')}
+                                    className="w-full bg-transparent outline-none font-bold text-sm text-gray-900 cursor-pointer"
+                                >
+                                    <option value="">Herdar do Plano</option>
+                                    <option value="PLATFORM">Chave da Plataforma (Sua API)</option>
+                                    <option value="USER_BYOK">Chave Própria do Usuário (BYOK)</option>
+                                    <option value="HYBRID">Híbrido (Usuário escolhe)</option>
+                                </select>
+                                <p className="text-[11px] text-blue-700/80 mt-2">
+                                    Define se este cliente usa a sua chave Gemini ou precisa cadastrar a própria chave.
+                                </p>
                             </div>
 
                             <div className={`p-6 rounded-[1.5rem] border transition-all ${

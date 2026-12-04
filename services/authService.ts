@@ -57,6 +57,7 @@ export const authService = {
       paymentStatus: profile.payment_status || 'PENDING',
       subscriptionPrice: profile.subscription_price,
       planId: profile.plan_id,
+      aiKeyPolicyOverride: profile.ai_key_policy_override ?? null,
       accountType: profile.account_type,
       document: profile.document,
       subUsers: profile.sub_users || [],
@@ -80,6 +81,7 @@ export const authService = {
     if (updates.paymentStatus) dbUpdates.payment_status = updates.paymentStatus;
     if (updates.subscriptionPrice !== undefined) dbUpdates.subscription_price = updates.subscriptionPrice;
     if (updates.planId) dbUpdates.plan_id = updates.planId;
+    if (updates.aiKeyPolicyOverride !== undefined) dbUpdates.ai_key_policy_override = updates.aiKeyPolicyOverride;
     if (updates.subUsers) dbUpdates.sub_users = updates.subUsers;
     // ... map other fields
 
@@ -284,6 +286,7 @@ export const authService = {
       paymentStatus: profile.payment_status || 'PENDING',
       subscriptionPrice: profile.subscription_price,
       planId: profile.plan_id,
+      aiKeyPolicyOverride: profile.ai_key_policy_override ?? null,
       accountType: profile.account_type,
       document: profile.document,
       subUsers: profile.sub_users || [],
@@ -376,6 +379,7 @@ export const authService = {
       paymentStatus: p.payment_status,
       subscriptionPrice: p.subscription_price,
       planId: p.plan_id,
+      aiKeyPolicyOverride: p.ai_key_policy_override ?? null,
       accountType: p.account_type,
       document: p.document,
       subUsers: p.sub_users,

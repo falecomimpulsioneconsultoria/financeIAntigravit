@@ -3,6 +3,7 @@ import React, { useState, useRef, useEffect } from 'react';
 import { DashboardConfig, User, SubUser, UserPermissions, PaymentMethod, Transaction, DescriptionSuggestion } from '../types';
 import { Button } from './ui/Button';
 import { McpKeysTab } from './McpKeysTab';
+import { MessagingChannelsTab } from './MessagingChannelsTab';
 import { authService } from '../services/authService';
 import { dataService } from '../services/dataService';
 
@@ -20,7 +21,7 @@ interface SettingsProps {
     onDeleteDescriptionSuggestion?: (id: string) => void;
 }
 
-type TabType = 'PROFILE' | 'SECURITY' | 'USERS' | 'PAYMENT_METHODS' | 'PREFERENCES' | 'SUGGESTIONS' | 'MCP_INTEGRATION';
+type TabType = 'PROFILE' | 'SECURITY' | 'USERS' | 'PAYMENT_METHODS' | 'PREFERENCES' | 'SUGGESTIONS' | 'MCP_INTEGRATION' | 'CHANNELS';
 
 const DEFAULT_PERMISSIONS: UserPermissions = {
     viewDashboard: true,
@@ -301,6 +302,7 @@ export const Settings: React.FC<SettingsProps> = ({
                         {canViewPreferences && <TabButton id="PREFERENCES" label="Preferências" icon={<svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 6V4m0 2a2 2 0 100 4m0-4a2 2 0 110 4m-6 8a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4m6 6v10m6-2a2 2 0 100-4m0 4a2 2 0 110-4m0 4v2m0-6V4" /></svg>} />}
                         <TabButton id="SUGGESTIONS" label="Sugestões" icon={<svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 6h16M4 12h16M4 18h7" /></svg>} />
                         <TabButton id="MCP_INTEGRATION" label="Conectar IA (MCP)" icon={<svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M13.828 10.172a4 4 0 00-5.656 0l-4 4a4 4 0 105.656 5.656l1.102-1.101m-.758-4.899a4 4 0 005.656 0l4-4a4 4 0 00-5.656-5.656l-1.1 1.1" /></svg>} />
+                        <TabButton id="CHANNELS" label="Canais (Telegram)" icon={<svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 19l9 2-9-18-9 18 9-2zm0 0v-8" /></svg>} />
                     </div>
                 </div>
 
@@ -549,6 +551,10 @@ export const Settings: React.FC<SettingsProps> = ({
 
                     {activeTab === 'MCP_INTEGRATION' && (
                         <McpKeysTab userId={user.id} />
+                    )}
+
+                    {activeTab === 'CHANNELS' && (
+                        <MessagingChannelsTab userId={user.id} />
                     )}
                 </div>
             </div>

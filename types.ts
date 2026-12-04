@@ -39,6 +39,7 @@ export type AccountType = 'PERSONAL' | 'BUSINESS'; // Perfil do Usuário
 export type BankAccountType = 'CHECKING' | 'INVESTMENT' | 'CASH'; // Tipo da Conta Bancária
 export type PaymentStatus = 'PAID' | 'PENDING' | 'OVERDUE' | 'SUSPENDED'; // Pago, Pendente, Atrasado, Suspenso
 export type PlanInterval = 'MONTHLY' | 'QUARTERLY' | 'SEMESTER' | 'ANNUAL';
+export type AiKeyPolicy = 'PLATFORM' | 'USER_BYOK' | 'HYBRID';
 
 // Mapeamento para o DRE de Representação Comercial
 export type DreCategory =
@@ -94,6 +95,7 @@ export interface Plan {
   interval: PlanInterval;
   price: number;
   description?: string;
+  aiKeyPolicy?: AiKeyPolicy;
 }
 
 export interface User {
@@ -108,6 +110,7 @@ export interface User {
   paymentStatus: PaymentStatus; // Pago, Pendente, Atrasado, Suspenso
   subscriptionPrice?: number; // Valor padrão a ser cobrado (valor_recorrente)
   planId?: string; // ID do plano selecionado
+  aiKeyPolicyOverride?: AiKeyPolicy | null; // Override de política de chave de IA definido no Admin
   billingAttempts?: number; // Contador de tentativas de cobrança
   lastInvoiceId?: string; // Link para última fatura
 
