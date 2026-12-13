@@ -1,6 +1,6 @@
 import { jsPDF } from "jspdf";
 import autoTable, { CellDef, Styles } from "jspdf-autotable";
-import { Account, Category, Contact, Transaction } from "../types";
+import { Account, Category, Contact, CreditCard, Transaction } from "../types";
 
 export interface TransactionExportSummary {
   incomeRealized: number;
@@ -19,6 +19,7 @@ export interface TransactionExportFilters {
   filterAccount: string;
   filterTag: string;
   filterContact: string;
+  onlyFixedExpenses?: boolean;
   searchQuery: string;
 }
 
@@ -42,6 +43,7 @@ export interface ExportTransactionsPdfParams {
   accounts: Account[];
   categories: Category[];
   contacts: Contact[];
+  creditCards?: CreditCard[];
   summary: TransactionExportSummary;
   filters: TransactionExportFilters;
   visibleColumns: TransactionVisibleColumns;
@@ -173,6 +175,10 @@ const buildActiveFiltersLabel = (
 
   if (filters.filterTag !== "ALL") {
     active.push(`Tag: #${filters.filterTag}`);
+  }
+
+  if (filters.onlyFixedExpenses) {
+    active.push("Somente Despesas Fixas");
   }
 
   if (filters.searchQuery.trim()) {
@@ -346,6 +352,7 @@ export const exportTransactionsToPdf = ({
   accounts,
   categories,
   contacts,
+  creditCards = [],
   summary,
   filters,
   visibleColumns,
@@ -395,6 +402,7 @@ export const exportTransactionsToPdf = ({
   const accountMap = new Map(accounts.map((a) => [a.id, a.name]));
   const categoryMap = new Map(categories.map((c) => [c.id, c.name]));
   const contactMap = new Map(contacts.map((c) => [c.id, c.fantasyName]));
+  const creditCardMap = new Map(creditCards.map((c) => [c.id, c.name]));
 
   const headRow: CellDef[] = columnsToRender.map((col) => ({
     content: col.header,
@@ -424,7 +432,13 @@ export const exportTransactionsToPdf = ({
         content: tx.contactId ? contactMap.get(tx.contactId) || "-" : "-",
       },
       descricao: { content: `${tx.description}${recurrenceSuffix}` },
-      conta: { content: accountMap.get(tx.accountId) || "-" },
+      conta: {
+        content: tx.accountId
+          ? accountMap.get(tx.accountId) || "-"
+          : tx.creditCardId
+          ? creditCardMap.get(tx.creditCardId) || "Cartão"
+          : "-",
+      },
       previsto: {
         content: formatCurrency(tx.amount),
         styles: { textColor: typeColor, fontStyle: "bold" },

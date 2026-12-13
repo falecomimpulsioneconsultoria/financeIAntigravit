@@ -160,7 +160,7 @@ export interface Transaction {
   paymentDate?: string;
   type: TransactionType;
   categoryId?: string;
-  accountId: string;
+  accountId?: string;
   toAccountId?: string;
   paymentMethodId?: string;
   status: 'PAID' | 'PENDING';
@@ -174,6 +174,15 @@ export interface Transaction {
   installmentTotal?: number;
   parentId?: string;
   contactId?: string; // Pessoa / Fornecedor — opcional para retrocompatibilidade
+  creditCardId?: string;
+  cardPurchaseFormat?: CardPurchaseFormat;
+  cardInvoiceMonth?: string; // YYYY-MM
+  purchaseDate?: string; // YYYY-MM-DD
+  ownerAmount?: number;
+  thirdPartyAmount?: number;
+  isCardInvoicePayment?: boolean;
+  isThirdPartyReimbursement?: boolean;
+  sourceCardTransactionId?: string;
 }
 
 export interface DescriptionSuggestion {
@@ -266,6 +275,152 @@ export interface Loan {
   createdAt: string;
   updatedAt?: string;
   payments?: LoanPayment[];
+}
+
+// =====================================================
+// MÓDULO DE CARTÕES DE CRÉDITO & SALDO POR PESSOA
+// =====================================================
+export type CreditCardBrand =
+  | 'VISA'
+  | 'MASTERCARD'
+  | 'ELO'
+  | 'AMEX'
+  | 'HIPERCARD'
+  | 'OTHER';
+
+export type CardPurchaseFormat = 'FULL' | 'THIRD_PARTY' | 'MIXED';
+export type CardSplitMode = 'PERCENTAGE' | 'AMOUNT';
+export type CreditCardInvoiceStatus =
+  | 'OPEN'
+  | 'CLOSED'
+  | 'PARTIAL'
+  | 'PAID'
+  | 'OVERDUE';
+
+export interface CreditCard {
+  id: string;
+  userId: string;
+  name: string;
+  brand: CreditCardBrand;
+  lastFourDigits?: string;
+  creditLimit: number;
+  closingDay: number;
+  dueDay: number;
+  color: string;
+  defaultPaymentAccountId?: string;
+  isActive: boolean;
+  notes?: string;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface CreditCardInvoicePayment {
+  id: string;
+  creditCardId: string;
+  userId: string;
+  invoiceMonth: string; // YYYY-MM
+  amount: number;
+  paymentDate: string; // YYYY-MM-DD
+  accountId?: string;
+  transactionId?: string;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface TransactionSplit {
+  id: string;
+  userId: string;
+  sourceTransactionId: string;
+  receivableTransactionId?: string;
+  contactId: string;
+  splitMode: CardSplitMode;
+  splitValue: number;
+  amount: number;
+  createdAt: string;
+}
+
+export interface CardThirdPartySplitInput {
+  contactId: string;
+  splitValue: number;
+}
+
+export interface CreditCardPurchasePayload {
+  creditCardId: string;
+  description: string;
+  totalAmount: number;
+  purchaseDate: string; // YYYY-MM-DD
+  categoryId?: string;
+  contactId?: string;
+  paymentMethodId?: string;
+  receiptUrl?: string;
+  installments?: number;
+  cardPurchaseFormat: CardPurchaseFormat;
+  splitMode?: CardSplitMode;
+  participants?: CardThirdPartySplitInput[];
+  observation?: string;
+  tags?: string[];
+}
+
+export interface PayCreditCardInvoicePayload {
+  creditCardId: string;
+  invoiceMonth: string; // YYYY-MM
+  amount: number;
+  paymentDate: string; // YYYY-MM-DD
+  accountId: string;
+  notes?: string;
+}
+
+export interface CreditCardInvoiceSummary {
+  creditCardId: string;
+  invoiceMonth: string; // YYYY-MM
+  closingDate: string; // YYYY-MM-DD
+  dueDate: string; // YYYY-MM-DD
+  totalAmount: number;
+  ownerAmount: number;
+  thirdPartyAmount: number;
+  paidAmount: number;
+  remainingAmount: number;
+  status: CreditCardInvoiceStatus;
+  itemsCount: number;
+  transactions: Transaction[];
+  payments: CreditCardInvoicePayment[];
+}
+
+export interface CreditCardCalculatedSummary {
+  creditCardId: string;
+  creditLimit: number;
+  usedLimit: number;
+  availableLimit: number;
+  usagePercent: number;
+  bestPurchaseDay: number;
+  currentInvoiceMonth: string;
+  currentInvoice?: CreditCardInvoiceSummary;
+  nextInvoice?: CreditCardInvoiceSummary;
+  invoices: CreditCardInvoiceSummary[];
+}
+
+export interface ContactBalanceItem {
+  transaction: Transaction;
+  originalAmount: number;
+  paidAmount: number;
+  pendingAmount: number;
+  isCardThirdParty: boolean;
+  isOverdue: boolean;
+}
+
+export interface ContactBalanceSummary {
+  contactId: string;
+  contactName: string;
+  cardThirdPartyPending: number;
+  cardThirdPartyPaid: number;
+  otherReceivablePending: number;
+  totalPendingToReceive: number;
+  totalReceived: number;
+  totalPayablePending: number;
+  netBalance: number;
+  overduePendingAmount: number;
+  pendingCount: number;
+  items: ContactBalanceItem[];
 }
 
 

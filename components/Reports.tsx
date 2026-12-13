@@ -173,10 +173,10 @@ export const Reports: React.FC<ReportsProps> = ({ transactions, categories, user
 
     const kpis = useMemo(() => {
         const income = activeTransactions.filter(t => t.type === 'INCOME').reduce((acc, t) => acc + t.amount, 0);
-        const expense = activeTransactions.filter(t => t.type === 'EXPENSE').reduce((acc, t) => acc + t.amount, 0);
+        const expense = activeTransactions.filter(t => t.type === 'EXPENSE' && !t.isCardInvoicePayment).reduce((acc, t) => acc + t.amount, 0);
         const balance = income - expense;
         const savingsRate = income > 0 ? (balance / income) * 100 : 0;
-        const fixedExpenses = activeTransactions.filter(t => t.type === 'EXPENSE' && t.isRecurring).reduce((acc, t) => acc + t.amount, 0);
+        const fixedExpenses = activeTransactions.filter(t => t.type === 'EXPENSE' && !t.isCardInvoicePayment && t.isRecurring).reduce((acc, t) => acc + t.amount, 0);
         const variableExpenses = expense - fixedExpenses;
 
         const start = new Date(filterStart + 'T00:00:00');
@@ -219,7 +219,7 @@ export const Reports: React.FC<ReportsProps> = ({ transactions, categories, user
                 return tDate === dateStr;
             });
             const dayIncome = dayTxs.filter(t => t.type === 'INCOME').reduce((acc, t) => acc + t.amount, 0);
-            const dayExpense = dayTxs.filter(t => t.type === 'EXPENSE').reduce((acc, t) => acc + t.amount, 0);
+            const dayExpense = dayTxs.filter(t => t.type === 'EXPENSE' && !t.isCardInvoicePayment).reduce((acc, t) => acc + t.amount, 0);
             cumulativeBalance += (dayIncome - dayExpense);
             data.push({
                 day: currentDate.getDate(),
@@ -233,7 +233,9 @@ export const Reports: React.FC<ReportsProps> = ({ transactions, categories, user
     }, [activeTransactions, filterStart, filterEnd, accountingBasis, activeTab]);
 
     function calculateBreakdown(type: TransactionType) {
-        const typeTransactions = activeTransactions.filter(t => t.type === type);
+        const typeTransactions = activeTransactions.filter(
+            t => t.type === type && !(type === 'EXPENSE' && t.isCardInvoicePayment)
+        );
         const totalAmount = typeTransactions.reduce((sum, t) => sum + t.amount, 0);
         const categoryValues: Record<string, number> = {};
         typeTransactions.forEach(t => {
@@ -277,7 +279,7 @@ export const Reports: React.FC<ReportsProps> = ({ transactions, categories, user
     }, [currentBreakdownData]);
 
     const categoryMixData = useMemo(() => {
-        const expenses = activeTransactions.filter(t => t.type === 'EXPENSE');
+        const expenses = activeTransactions.filter(t => t.type === 'EXPENSE' && !t.isCardInvoicePayment);
         const map = new Map<string, number>();
         expenses.forEach(t => {
             const current = map.get(t.categoryId) || 0;
@@ -302,11 +304,12 @@ export const Reports: React.FC<ReportsProps> = ({ transactions, categories, user
         let unclassifiedIncome = 0;
         let unclassifiedExpense = 0;
         activeTransactions.forEach(t => {
+            if (t.type === 'TRANSFER' || t.isCardInvoicePayment) return;
             const category = categories.find(c => c.id === t.categoryId);
             if (category?.dreCategory) values[category.dreCategory] += t.amount;
             else {
                 if (t.type === 'INCOME') unclassifiedIncome += t.amount;
-                else unclassifiedExpense += t.amount;
+                else if (t.type === 'EXPENSE') unclassifiedExpense += t.amount;
             }
         });
         const grossRevenue = values['DRE_GROSS_REVENUE'] + unclassifiedIncome;

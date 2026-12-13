@@ -1,7 +1,9 @@
 import { supabase } from '../lib/supabaseClient';
 import {
   User, Account, Category, Transaction, FinancialSummary,
-  PaymentMethod, Plan, Contact, Loan, LoanPayment, LoanLateFeeType, LoanPaymentType
+  PaymentMethod, Plan, Contact, Loan, LoanPayment, LoanLateFeeType, LoanPaymentType,
+  CreditCard, CreditCardBrand, CreditCardInvoicePayment, TransactionSplit,
+  CreditCardPurchasePayload, PayCreditCardInvoicePayload, CardPurchaseFormat, CardSplitMode
 } from '../types';
 import { authService } from './authService';
 import {
@@ -11,6 +13,11 @@ import {
   roundMoney,
   simulateLoanPayment,
 } from './loanCalculator';
+import {
+  buildInstallmentSplits,
+  computeInvoiceMonthAndDueDate,
+  computePurchaseSplit,
+} from './creditCardCalculator';
 
 
 const checkReadOnly = () => {
@@ -64,6 +71,15 @@ export const dataService = {
       installmentTotal: t.installment_total,
       parentId: t.parent_id,
       contactId: t.contact_id ?? undefined,
+      creditCardId: t.credit_card_id ?? undefined,
+      cardPurchaseFormat: (t.card_purchase_format as CardPurchaseFormat) ?? undefined,
+      cardInvoiceMonth: t.card_invoice_month ?? undefined,
+      purchaseDate: t.purchase_date ?? undefined,
+      ownerAmount: t.owner_amount !== null && t.owner_amount !== undefined ? Number(t.owner_amount) : undefined,
+      thirdPartyAmount: t.third_party_amount !== null && t.third_party_amount !== undefined ? Number(t.third_party_amount) : undefined,
+      isCardInvoicePayment: Boolean(t.is_card_invoice_payment),
+      isThirdPartyReimbursement: Boolean(t.is_third_party_reimbursement),
+      sourceCardTransactionId: t.source_card_transaction_id ?? undefined,
     }));
 
   },
@@ -79,10 +95,10 @@ export const dataService = {
       payment_date: transaction.paymentDate,
       type: transaction.type,
       status: transaction.status,
-      category_id: transaction.categoryId,
-      account_id: transaction.accountId,
-      to_account_id: transaction.toAccountId,
-      payment_method_id: transaction.paymentMethodId,
+      category_id: transaction.categoryId ?? null,
+      account_id: transaction.accountId ?? null,
+      to_account_id: transaction.toAccountId ?? null,
+      payment_method_id: transaction.paymentMethodId ?? null,
       observation: transaction.observation,
       tags: transaction.tags,
       receipt_url: transaction.receiptUrl,
@@ -93,6 +109,15 @@ export const dataService = {
       installment_total: transaction.installmentTotal,
       parent_id: transaction.parentId,
       contact_id: transaction.contactId ?? null,
+      credit_card_id: transaction.creditCardId ?? null,
+      card_purchase_format: transaction.cardPurchaseFormat ?? null,
+      card_invoice_month: transaction.cardInvoiceMonth ?? null,
+      purchase_date: transaction.purchaseDate ?? null,
+      owner_amount: transaction.ownerAmount ?? null,
+      third_party_amount: transaction.thirdPartyAmount ?? null,
+      is_card_invoice_payment: Boolean(transaction.isCardInvoicePayment),
+      is_third_party_reimbursement: Boolean(transaction.isThirdPartyReimbursement),
+      source_card_transaction_id: transaction.sourceCardTransactionId ?? null,
     };
 
 
@@ -205,15 +230,24 @@ export const dataService = {
       payment_date: transaction.paymentDate,
       type: transaction.type,
       status: transaction.status,
-      category_id: transaction.categoryId,
-      account_id: transaction.accountId,
-      to_account_id: transaction.toAccountId,
-      payment_method_id: transaction.paymentMethodId,
+      category_id: transaction.categoryId ?? null,
+      account_id: transaction.accountId ?? null,
+      to_account_id: transaction.toAccountId ?? null,
+      payment_method_id: transaction.paymentMethodId ?? null,
       observation: transaction.observation,
       is_recurring: transaction.isRecurring,
       recurring_type: transaction.recurringType,
       parent_id: transaction.parentId,
       contact_id: transaction.contactId ?? null,
+      credit_card_id: transaction.creditCardId ?? null,
+      card_purchase_format: transaction.cardPurchaseFormat ?? null,
+      card_invoice_month: transaction.cardInvoiceMonth ?? null,
+      purchase_date: transaction.purchaseDate ?? null,
+      owner_amount: transaction.ownerAmount ?? null,
+      third_party_amount: transaction.thirdPartyAmount ?? null,
+      is_card_invoice_payment: Boolean(transaction.isCardInvoicePayment),
+      is_third_party_reimbursement: Boolean(transaction.isThirdPartyReimbursement),
+      source_card_transaction_id: transaction.sourceCardTransactionId ?? null,
     };
 
 
@@ -1038,6 +1072,566 @@ export const dataService = {
       .eq('user_id', userId);
 
     if (error) console.error('Error deleting loan:', error.message);
+  },
+
+  // =====================================================
+  // --- CREDIT CARDS (CARTÕES DE CRÉDITO) ---
+  // =====================================================
+
+  getCreditCards: async (userId: string): Promise<CreditCard[]> => {
+    const { data, error } = await supabase
+      .from('credit_cards')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: true });
+
+    if (error) {
+      console.error('Error fetching credit cards:', error.message);
+      return [];
+    }
+
+    return (data || []).map((c: any): CreditCard => ({
+      id: c.id,
+      userId: c.user_id,
+      name: c.name,
+      brand: (c.brand as CreditCardBrand) || 'VISA',
+      lastFourDigits: c.last_four_digits ?? undefined,
+      creditLimit: Number(c.credit_limit || 0),
+      closingDay: Number(c.closing_day),
+      dueDay: Number(c.due_day),
+      color: c.color || '#0F172A',
+      defaultPaymentAccountId: c.default_payment_account_id ?? undefined,
+      isActive: c.is_active ?? true,
+      notes: c.notes ?? undefined,
+      createdAt: c.created_at,
+      updatedAt: c.updated_at ?? undefined,
+    }));
+  },
+
+  createCreditCard: async (
+    userId: string,
+    card: Omit<CreditCard, 'id' | 'userId' | 'createdAt' | 'updatedAt'>,
+  ): Promise<{ ok: boolean; data?: CreditCard; error?: string }> => {
+    checkReadOnly();
+
+    const { data, error } = await supabase
+      .from('credit_cards')
+      .insert([
+        {
+          user_id: userId,
+          name: card.name.trim(),
+          brand: card.brand || 'VISA',
+          last_four_digits: card.lastFourDigits?.trim() || null,
+          credit_limit: roundMoney(card.creditLimit),
+          closing_day: Math.min(31, Math.max(1, Math.trunc(card.closingDay))),
+          due_day: Math.min(31, Math.max(1, Math.trunc(card.dueDay))),
+          color: card.color || '#0F172A',
+          default_payment_account_id: card.defaultPaymentAccountId || null,
+          is_active: card.isActive ?? true,
+          notes: card.notes?.trim() || null,
+        },
+      ])
+      .select()
+      .single();
+
+    if (error || !data) {
+      console.error('Error creating credit card:', error?.message);
+      return { ok: false, error: error?.message || 'Erro ao criar cartão.' };
+    }
+
+    return {
+      ok: true,
+      data: {
+        id: data.id,
+        userId: data.user_id,
+        name: data.name,
+        brand: (data.brand as CreditCardBrand) || 'VISA',
+        lastFourDigits: data.last_four_digits ?? undefined,
+        creditLimit: Number(data.credit_limit || 0),
+        closingDay: Number(data.closing_day),
+        dueDay: Number(data.due_day),
+        color: data.color || '#0F172A',
+        defaultPaymentAccountId: data.default_payment_account_id ?? undefined,
+        isActive: data.is_active ?? true,
+        notes: data.notes ?? undefined,
+        createdAt: data.created_at,
+        updatedAt: data.updated_at ?? undefined,
+      },
+    };
+  },
+
+  updateCreditCard: async (
+    userId: string,
+    card: CreditCard,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    checkReadOnly();
+
+    const { error } = await supabase
+      .from('credit_cards')
+      .update({
+        name: card.name.trim(),
+        brand: card.brand || 'VISA',
+        last_four_digits: card.lastFourDigits?.trim() || null,
+        credit_limit: roundMoney(card.creditLimit),
+        closing_day: Math.min(31, Math.max(1, Math.trunc(card.closingDay))),
+        due_day: Math.min(31, Math.max(1, Math.trunc(card.dueDay))),
+        color: card.color || '#0F172A',
+        default_payment_account_id: card.defaultPaymentAccountId || null,
+        is_active: card.isActive,
+        notes: card.notes?.trim() || null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', card.id)
+      .eq('user_id', userId);
+
+    if (error) {
+      console.error('Error updating credit card:', error.message);
+      return { ok: false, error: error.message };
+    }
+
+    return { ok: true };
+  },
+
+  deleteCreditCard: async (
+    userId: string,
+    cardId: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    checkReadOnly();
+
+    const { error } = await supabase
+      .from('credit_cards')
+      .delete()
+      .eq('id', cardId)
+      .eq('user_id', userId);
+
+    if (error) {
+      console.error('Error deleting credit card:', error.message);
+      return { ok: false, error: error.message };
+    }
+
+    return { ok: true };
+  },
+
+  getCreditCardInvoicePayments: async (
+    userId: string,
+  ): Promise<CreditCardInvoicePayment[]> => {
+    const { data, error } = await supabase
+      .from('credit_card_invoice_payments')
+      .select('*')
+      .eq('user_id', userId)
+      .order('payment_date', { ascending: false })
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.error('Error fetching credit card invoice payments:', error.message);
+      return [];
+    }
+
+    return (data || []).map((p: any): CreditCardInvoicePayment => ({
+      id: p.id,
+      creditCardId: p.credit_card_id,
+      userId: p.user_id,
+      invoiceMonth: p.invoice_month,
+      amount: Number(p.amount || 0),
+      paymentDate: p.payment_date,
+      accountId: p.account_id ?? undefined,
+      transactionId: p.transaction_id ?? undefined,
+      notes: p.notes ?? undefined,
+      createdAt: p.created_at,
+    }));
+  },
+
+  getTransactionSplits: async (userId: string): Promise<TransactionSplit[]> => {
+    const { data, error } = await supabase
+      .from('transaction_splits')
+      .select('*')
+      .eq('user_id', userId)
+      .order('created_at', { ascending: false });
+
+    if (error) {
+      console.error('Error fetching transaction splits:', error.message);
+      return [];
+    }
+
+    return (data || []).map((s: any): TransactionSplit => ({
+      id: s.id,
+      userId: s.user_id,
+      sourceTransactionId: s.source_transaction_id,
+      receivableTransactionId: s.receivable_transaction_id ?? undefined,
+      contactId: s.contact_id,
+      splitMode: s.split_mode as CardSplitMode,
+      splitValue: Number(s.split_value || 0),
+      amount: Number(s.amount || 0),
+      createdAt: s.created_at,
+    }));
+  },
+
+  createCreditCardPurchase: async (
+    userId: string,
+    payload: CreditCardPurchasePayload,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    checkReadOnly();
+
+    const { data: cardRow, error: cardErr } = await supabase
+      .from('credit_cards')
+      .select('*')
+      .eq('id', payload.creditCardId)
+      .eq('user_id', userId)
+      .single();
+
+    if (cardErr || !cardRow) {
+      return { ok: false, error: 'Cartão de crédito não encontrado.' };
+    }
+
+    const splitResult = computePurchaseSplit(
+      payload.totalAmount,
+      payload.cardPurchaseFormat,
+      payload.splitMode || 'AMOUNT',
+      payload.participants || [],
+    );
+
+    if (!splitResult.valid) {
+      return { ok: false, error: splitResult.error || 'Rateio inválido.' };
+    }
+
+    const installments = Math.max(1, Math.trunc(payload.installments || 1));
+    const allocations = buildInstallmentSplits(splitResult, installments);
+    const groupId = installments > 1 ? crypto.randomUUID() : null;
+    const description = payload.description.trim();
+    const closingDay = Number(cardRow.closing_day);
+    const dueDay = Number(cardRow.due_day);
+    const defaultAccountId = cardRow.default_payment_account_id || null;
+
+    const expenseRows: any[] = [];
+    const reimbursementRows: any[] = [];
+    const splitRows: any[] = [];
+
+    for (const alloc of allocations) {
+      const schedule = computeInvoiceMonthAndDueDate(
+        payload.purchaseDate,
+        closingDay,
+        dueDay,
+        alloc.installmentIndex,
+      );
+
+      const expenseId = crypto.randomUUID();
+      expenseRows.push({
+        id: expenseId,
+        user_id: userId,
+        description,
+        amount: alloc.totalAmount,
+        date: schedule.dueDate,
+        payment_date: null,
+        type: 'EXPENSE',
+        status: 'PENDING',
+        category_id: payload.categoryId || null,
+        account_id: null,
+        to_account_id: null,
+        payment_method_id: payload.paymentMethodId || null,
+        observation: payload.observation?.trim() || null,
+        tags: payload.tags && payload.tags.length > 0 ? payload.tags : null,
+        receipt_url: payload.receiptUrl || null,
+        group_id: groupId,
+        is_recurring: installments > 1,
+        recurring_type: installments > 1 ? 'INSTALLMENT' : null,
+        installment_current: installments > 1 ? alloc.installmentNumber : null,
+        installment_total: installments > 1 ? installments : null,
+        parent_id: null,
+        contact_id: payload.contactId || null,
+        credit_card_id: cardRow.id,
+        card_purchase_format: payload.cardPurchaseFormat,
+        card_invoice_month: schedule.invoiceMonth,
+        purchase_date: payload.purchaseDate,
+        owner_amount: alloc.ownerAmount,
+        third_party_amount: alloc.thirdPartyAmount,
+        is_card_invoice_payment: false,
+        is_third_party_reimbursement: false,
+        source_card_transaction_id: null,
+      });
+
+      if (payload.cardPurchaseFormat !== 'FULL' && alloc.participants.length > 0) {
+        for (const participant of alloc.participants) {
+          const reimbursementId = crypto.randomUUID();
+          reimbursementRows.push({
+            id: reimbursementId,
+            user_id: userId,
+            description: `Reembolso ${cardRow.name} - ${description}`,
+            amount: participant.amount,
+            date: schedule.dueDate,
+            payment_date: null,
+            type: 'INCOME',
+            status: 'PENDING',
+            category_id: null,
+            account_id: defaultAccountId,
+            to_account_id: null,
+            payment_method_id: null,
+            observation: payload.observation?.trim() || null,
+            tags: payload.tags && payload.tags.length > 0 ? payload.tags : null,
+            group_id: null,
+            is_recurring: installments > 1,
+            recurring_type: installments > 1 ? 'INSTALLMENT' : null,
+            installment_current: installments > 1 ? alloc.installmentNumber : null,
+            installment_total: installments > 1 ? installments : null,
+            parent_id: null,
+            contact_id: participant.contactId,
+            credit_card_id: cardRow.id,
+            card_purchase_format: null,
+            card_invoice_month: schedule.invoiceMonth,
+            purchase_date: payload.purchaseDate,
+            owner_amount: null,
+            third_party_amount: null,
+            is_card_invoice_payment: false,
+            is_third_party_reimbursement: true,
+            source_card_transaction_id: expenseId,
+          });
+
+          splitRows.push({
+            user_id: userId,
+            source_transaction_id: expenseId,
+            receivable_transaction_id: reimbursementId,
+            contact_id: participant.contactId,
+            split_mode: participant.splitMode,
+            split_value: participant.splitValue,
+            amount: participant.amount,
+          });
+        }
+      }
+    }
+
+    const { error: expErr } = await supabase.from('transactions').insert(expenseRows);
+    if (expErr) {
+      console.error('Error creating card purchase expenses:', expErr.message);
+      return { ok: false, error: expErr.message };
+    }
+
+    if (reimbursementRows.length > 0) {
+      const { error: reimbErr } = await supabase
+        .from('transactions')
+        .insert(reimbursementRows);
+      if (reimbErr) {
+        console.error('Error creating third-party reimbursements:', reimbErr.message);
+        await supabase
+          .from('transactions')
+          .delete()
+          .in('id', expenseRows.map((r) => r.id))
+          .eq('user_id', userId);
+        return { ok: false, error: reimbErr.message };
+      }
+    }
+
+    if (splitRows.length > 0) {
+      const { error: splitErr } = await supabase
+        .from('transaction_splits')
+        .insert(splitRows);
+      if (splitErr) {
+        console.error('Error creating transaction splits:', splitErr.message);
+        const idsToCleanup = [
+          ...expenseRows.map((r) => r.id),
+          ...reimbursementRows.map((r) => r.id),
+        ];
+        await supabase
+          .from('transactions')
+          .delete()
+          .in('id', idsToCleanup)
+          .eq('user_id', userId);
+        return { ok: false, error: splitErr.message };
+      }
+    }
+
+    return { ok: true };
+  },
+
+  payCreditCardInvoice: async (
+    userId: string,
+    payload: PayCreditCardInvoicePayload,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    checkReadOnly();
+
+    const amount = roundMoney(payload.amount);
+    if (amount <= 0) {
+      return { ok: false, error: 'O valor do pagamento deve ser maior que zero.' };
+    }
+    if (!payload.accountId) {
+      return { ok: false, error: 'Selecione a conta de origem do pagamento.' };
+    }
+
+    const { data: cardRow } = await supabase
+      .from('credit_cards')
+      .select('id, name')
+      .eq('id', payload.creditCardId)
+      .eq('user_id', userId)
+      .single();
+
+    const txId = crypto.randomUUID();
+    const { error: txErr } = await supabase.from('transactions').insert([
+      {
+        id: txId,
+        user_id: userId,
+        description: `Pagamento Fatura ${cardRow?.name || 'Cartão'} (${payload.invoiceMonth})`,
+        amount,
+        date: payload.paymentDate,
+        payment_date: payload.paymentDate,
+        type: 'TRANSFER',
+        status: 'PAID',
+        account_id: payload.accountId,
+        to_account_id: null,
+        category_id: null,
+        payment_method_id: null,
+        observation: payload.notes?.trim() || null,
+        is_recurring: false,
+        credit_card_id: payload.creditCardId,
+        card_invoice_month: payload.invoiceMonth,
+        is_card_invoice_payment: true,
+        is_third_party_reimbursement: false,
+      },
+    ]);
+
+    if (txErr) {
+      console.error('Error creating invoice payment transaction:', txErr.message);
+      return { ok: false, error: txErr.message };
+    }
+
+    const { error: payErr } = await supabase
+      .from('credit_card_invoice_payments')
+      .insert([
+        {
+          credit_card_id: payload.creditCardId,
+          user_id: userId,
+          invoice_month: payload.invoiceMonth,
+          amount,
+          payment_date: payload.paymentDate,
+          account_id: payload.accountId,
+          transaction_id: txId,
+          notes: payload.notes?.trim() || null,
+        },
+      ]);
+
+    if (payErr) {
+      console.error('Error registering invoice payment:', payErr.message);
+      await supabase.from('transactions').delete().eq('id', txId).eq('user_id', userId);
+      return { ok: false, error: payErr.message };
+    }
+
+    const [paymentsRes, invoiceTxRes] = await Promise.all([
+      supabase
+        .from('credit_card_invoice_payments')
+        .select('amount')
+        .eq('user_id', userId)
+        .eq('credit_card_id', payload.creditCardId)
+        .eq('invoice_month', payload.invoiceMonth),
+      supabase
+        .from('transactions')
+        .select('id, amount, status')
+        .eq('user_id', userId)
+        .eq('credit_card_id', payload.creditCardId)
+        .eq('card_invoice_month', payload.invoiceMonth)
+        .eq('type', 'EXPENSE')
+        .eq('is_card_invoice_payment', false)
+        .eq('is_third_party_reimbursement', false)
+        .is('parent_id', null),
+    ]);
+
+    const totalPaid = roundMoney(
+      (paymentsRes.data || []).reduce((acc: number, p: any) => acc + Number(p.amount || 0), 0),
+    );
+    const invoiceItems = invoiceTxRes.data || [];
+    const invoiceTotal = roundMoney(
+      invoiceItems.reduce((acc: number, t: any) => acc + Number(t.amount || 0), 0),
+    );
+
+    if (invoiceTotal > 0 && totalPaid >= invoiceTotal - 0.01) {
+      const pendingIds = invoiceItems
+        .filter((t: any) => t.status === 'PENDING')
+        .map((t: any) => t.id);
+
+      if (pendingIds.length > 0) {
+        await supabase
+          .from('transactions')
+          .update({
+            status: 'PAID',
+            payment_date: payload.paymentDate,
+          })
+          .in('id', pendingIds)
+          .eq('user_id', userId);
+      }
+    }
+
+    return { ok: true };
+  },
+
+  deleteCreditCardInvoicePayment: async (
+    userId: string,
+    payment: CreditCardInvoicePayment,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    checkReadOnly();
+
+    const { error: delPayErr } = await supabase
+      .from('credit_card_invoice_payments')
+      .delete()
+      .eq('id', payment.id)
+      .eq('user_id', userId);
+
+    if (delPayErr) {
+      console.error('Error deleting invoice payment:', delPayErr.message);
+      return { ok: false, error: delPayErr.message };
+    }
+
+    if (payment.transactionId) {
+      const { error: delTxErr } = await supabase
+        .from('transactions')
+        .delete()
+        .eq('id', payment.transactionId)
+        .eq('user_id', userId);
+      if (delTxErr) {
+        console.error('Error deleting linked invoice payment transaction:', delTxErr.message);
+      }
+    }
+
+    const [paymentsRes, invoiceTxRes] = await Promise.all([
+      supabase
+        .from('credit_card_invoice_payments')
+        .select('amount')
+        .eq('user_id', userId)
+        .eq('credit_card_id', payment.creditCardId)
+        .eq('invoice_month', payment.invoiceMonth),
+      supabase
+        .from('transactions')
+        .select('id, amount, status')
+        .eq('user_id', userId)
+        .eq('credit_card_id', payment.creditCardId)
+        .eq('card_invoice_month', payment.invoiceMonth)
+        .eq('type', 'EXPENSE')
+        .eq('is_card_invoice_payment', false)
+        .eq('is_third_party_reimbursement', false)
+        .is('parent_id', null),
+    ]);
+
+    const remainingPaid = roundMoney(
+      (paymentsRes.data || []).reduce((acc: number, p: any) => acc + Number(p.amount || 0), 0),
+    );
+    const invoiceItems = invoiceTxRes.data || [];
+    const invoiceTotal = roundMoney(
+      invoiceItems.reduce((acc: number, t: any) => acc + Number(t.amount || 0), 0),
+    );
+
+    if (remainingPaid < invoiceTotal - 0.01) {
+      const paidIds = invoiceItems
+        .filter((t: any) => t.status === 'PAID')
+        .map((t: any) => t.id);
+
+      if (paidIds.length > 0) {
+        await supabase
+          .from('transactions')
+          .update({
+            status: 'PENDING',
+            payment_date: null,
+          })
+          .in('id', paidIds)
+          .eq('user_id', userId);
+      }
+    }
+
+    return { ok: true };
   },
 };
 

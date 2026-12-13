@@ -3,7 +3,7 @@ import React, { useState, useEffect, useMemo } from "react";
 import { supabase } from "./lib/supabaseClient";
 // import { Dashboard } from './components/Dashboard'; // REMOVED
 import { DashboardV2 } from "./components/DashboardV2";
-import { TransactionModal } from "./components/TransactionModal";
+import { TransactionModal, TransactionFormData } from "./components/TransactionModal";
 import { TransactionList } from "./components/TransactionList";
 import { CategoryManager } from "./components/CategoryManager";
 import { TagManager } from "./components/TagManager";
@@ -22,6 +22,7 @@ import { ContactManager } from "./components/contacts/ContactManager";
 import { LoanManager } from "./components/loans/LoanManager";
 import { CreateLoanFormPayload } from "./components/loans/LoanFormModal";
 import { RegisterLoanPaymentPayload } from "./components/loans/LoanPaymentModal";
+import { CreditCardManager } from "./components/credit-cards/CreditCardManager";
 import {
   Transaction,
   Account,
@@ -35,6 +36,10 @@ import {
   Contact,
   DescriptionSuggestion,
   Loan,
+  CreditCard,
+  CreditCardInvoicePayment,
+  TransactionSplit,
+  PayCreditCardInvoicePayload,
 } from "./types";
 import { AuthScreen } from "./components/Auth";
 import { authService } from "./services/authService";
@@ -87,13 +92,8 @@ type ViewState =
   | "ADMIN_SETTINGS"
   | "TAGS"
   | "CONTACTS"
-  | "LOANS";
-
-
-interface TransactionFormData extends Omit<Transaction, "id"> { saveSuggestion?: boolean;
-  recurrenceCount?: number;
-  file?: File;
-}
+  | "LOANS"
+  | "CREDIT_CARDS";
 
 export default function App() {
   const [currentUser, setCurrentUser] = useState<User | null>(
@@ -115,6 +115,13 @@ export default function App() {
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [loans, setLoans] = useState<Loan[]>([]);
+  const [creditCards, setCreditCards] = useState<CreditCard[]>([]);
+  const [creditCardInvoicePayments, setCreditCardInvoicePayments] = useState<
+    CreditCardInvoicePayment[]
+  >([]);
+  const [transactionSplits, setTransactionSplits] = useState<
+    TransactionSplit[]
+  >([]);
   const [descriptionSuggestions, setDescriptionSuggestions] = useState<DescriptionSuggestion[]>([]);
 
   const [dashboardConfig, setDashboardConfig] = useState<DashboardConfig>(
@@ -135,6 +142,9 @@ export default function App() {
   const [isSidebarHovered, setIsSidebarHovered] = useState(false);
   const [modalInitialType, setModalInitialType] =
     useState<TransactionType>("EXPENSE");
+  const [modalInitialCardId, setModalInitialCardId] = useState<
+    string | undefined
+  >(undefined);
   const isSidebarOpen = isSidebarPinned || (!isSidebarPinned && isSidebarHovered);
   const [editingTransaction, setEditingTransaction] =
     useState<Transaction | null>(null);
@@ -225,7 +235,7 @@ export default function App() {
   const fetchData = async (userId: string) => {
     setLoadingData(true);
     try {
-      const [txs, accs, cats, methods, ctcts, sugs, lns] = await Promise.all([
+      const [txs, accs, cats, methods, ctcts, sugs, lns, cards, cardPays, splits] = await Promise.all([
         dataService.getTransactions(userId),
         dataService.getAccounts(userId),
         dataService.getCategories(userId),
@@ -233,6 +243,9 @@ export default function App() {
         dataService.getContacts(userId),
         dataService.getDescriptionSuggestions(userId),
         dataService.getLoans(userId),
+        dataService.getCreditCards(userId),
+        dataService.getCreditCardInvoicePayments(userId),
+        dataService.getTransactionSplits(userId),
       ]);
       setTransactions(txs || []);
       setAccounts(accs || []);
@@ -241,6 +254,9 @@ export default function App() {
       setContacts(ctcts || []);
       setDescriptionSuggestions(sugs || []);
       setLoans(lns || []);
+      setCreditCards(cards || []);
+      setCreditCardInvoicePayments(cardPays || []);
+      setTransactionSplits(splits || []);
 
       const savedConfig = localStorage.getItem(`config_${userId}`);
       if (savedConfig) setDashboardConfig(JSON.parse(savedConfig));
@@ -350,6 +366,29 @@ export default function App() {
       } else {
         await applyTransactionEdit(original, payload, "CURRENT");
       }
+    } else if (data.creditCardId) {
+      const effectiveId = currentUser.ownerId || currentUser.id;
+      const res = await dataService.createCreditCardPurchase(effectiveId, {
+        creditCardId: data.creditCardId,
+        description: data.description,
+        totalAmount: Number(data.amount || 0),
+        purchaseDate: data.purchaseDate || data.date,
+        categoryId: data.categoryId,
+        contactId: data.contactId,
+        paymentMethodId: data.paymentMethodId,
+        installments: data.cardInstallments || 1,
+        cardPurchaseFormat: data.cardPurchaseFormat || "FULL",
+        splitMode: data.cardSplitMode,
+        participants: data.cardThirdParties,
+        observation: data.observation,
+        tags: data.tags,
+        receiptUrl: finalReceiptUrl,
+      });
+      if (!res.ok) {
+        alert(res.error || "Não foi possível lançar a compra no cartão.");
+        return;
+      }
+      await fetchData(effectiveId);
     } else {
       await dataService.createTransaction(currentUser.id, payload);
       // Balance is automatically recalculated by database trigger
@@ -357,6 +396,7 @@ export default function App() {
     }
     setIsModalOpen(false);
     setEditingTransaction(null);
+    setModalInitialCardId(undefined);
   };
 
   const applyTransactionEdit = async (
@@ -371,6 +411,18 @@ export default function App() {
       const updatedTx = {
         ...payload,
         id: editingTransaction.id,
+        creditCardId: payload.creditCardId ?? editingTransaction.creditCardId,
+        cardPurchaseFormat: payload.cardPurchaseFormat ?? editingTransaction.cardPurchaseFormat,
+        cardInvoiceMonth: payload.cardInvoiceMonth ?? editingTransaction.cardInvoiceMonth,
+        purchaseDate: payload.purchaseDate ?? editingTransaction.purchaseDate,
+        ownerAmount: payload.ownerAmount ?? editingTransaction.ownerAmount,
+        thirdPartyAmount: payload.thirdPartyAmount ?? editingTransaction.thirdPartyAmount,
+        isCardInvoicePayment: payload.isCardInvoicePayment ?? editingTransaction.isCardInvoicePayment,
+        isThirdPartyReimbursement: payload.isThirdPartyReimbursement ?? editingTransaction.isThirdPartyReimbursement,
+        sourceCardTransactionId: payload.sourceCardTransactionId ?? editingTransaction.sourceCardTransactionId,
+        groupId: payload.groupId ?? editingTransaction.groupId,
+        installmentCurrent: payload.installmentCurrent ?? editingTransaction.installmentCurrent,
+        installmentTotal: payload.installmentTotal ?? editingTransaction.installmentTotal,
       } as Transaction;
 
       // Handle Parent-to-Child Status Sync
@@ -430,6 +482,18 @@ export default function App() {
             observation: payload.observation,
             contactId: payload.contactId,
             date: dayChanged ? applyDayOfMonth(t.date, newDay) : t.date,
+            creditCardId: t.creditCardId,
+            cardPurchaseFormat: t.cardPurchaseFormat,
+            cardInvoiceMonth: t.cardInvoiceMonth,
+            purchaseDate: t.purchaseDate,
+            ownerAmount: t.ownerAmount,
+            thirdPartyAmount: t.thirdPartyAmount,
+            isCardInvoicePayment: t.isCardInvoicePayment,
+            isThirdPartyReimbursement: t.isThirdPartyReimbursement,
+            sourceCardTransactionId: t.sourceCardTransactionId,
+            groupId: t.groupId,
+            installmentCurrent: t.installmentCurrent,
+            installmentTotal: t.installmentTotal,
           }),
         ),
       );
@@ -694,7 +758,7 @@ export default function App() {
       }, 0);
 
     const expenseRealized = rootTransactions
-      .filter((t) => t.type === "EXPENSE")
+      .filter((t) => t.type === "EXPENSE" && !t.isCardInvoicePayment)
       .reduce((acc, t) => {
         const children = transactions.filter(c => c.parentId === t.id);
         if (children.length > 0) {
@@ -713,7 +777,7 @@ export default function App() {
       }, 0);
 
     const expensePending = rootTransactions
-      .filter((t) => t.type === "EXPENSE" && t.status === "PENDING")
+      .filter((t) => t.type === "EXPENSE" && t.status === "PENDING" && !t.isCardInvoicePayment)
       .reduce((acc, t) => {
         const paid = transactions
           .filter((c) => c.parentId === t.id && c.status === "PAID")
@@ -810,6 +874,10 @@ export default function App() {
       setTransactions([]);
       setAccounts([]);
       setCategories([]);
+      setCreditCards([]);
+      setCreditCardInvoicePayments([]);
+      setTransactionSplits([]);
+      setModalInitialCardId(undefined);
       setActiveView("DASHBOARD");
       // Force reload to ensure clean memory and auth state
       window.location.reload();
@@ -930,6 +998,99 @@ export default function App() {
     });
   };
 
+  // ---- CREDIT CARD HANDLERS ----
+  const handleCreateCreditCard = async (
+    data: Omit<CreditCard, "id" | "userId" | "createdAt" | "updatedAt">,
+  ) => {
+    if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    const result = await dataService.createCreditCard(effectiveId, data);
+    if (!result.ok) {
+      throw new Error(result.error || "Não foi possível cadastrar o cartão.");
+    }
+    await fetchData(effectiveId);
+  };
+
+  const handleUpdateCreditCard = async (card: CreditCard) => {
+    if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    const result = await dataService.updateCreditCard(effectiveId, card);
+    if (!result.ok) {
+      throw new Error(result.error || "Não foi possível atualizar o cartão.");
+    }
+    await fetchData(effectiveId);
+  };
+
+  const handleDeleteCreditCard = (card: CreditCard) => {
+    if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    setConfirmModal({
+      isOpen: true,
+      title: "Excluir Cartão de Crédito",
+      message: `Deseja realmente excluir o cartão "${card.name}"? Lançamentos já existentes serão mantidos sem vínculo com o cartão.`,
+      variant: "danger",
+      onConfirm: async () => {
+        setConfirmModal((prev) => ({ ...prev, isOpen: false }));
+        const result = await dataService.deleteCreditCard(effectiveId, card.id);
+        if (!result.ok) {
+          alert(result.error || "Não foi possível excluir o cartão.");
+          return;
+        }
+        await fetchData(effectiveId);
+      },
+    });
+  };
+
+  const handlePayCreditCardInvoice = async (
+    payload: PayCreditCardInvoicePayload,
+  ) => {
+    if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    const result = await dataService.payCreditCardInvoice(effectiveId, payload);
+    if (!result.ok) {
+      throw new Error(
+        result.error || "Não foi possível registrar o pagamento da fatura.",
+      );
+    }
+    await fetchData(effectiveId);
+  };
+
+  const handleDeleteCreditCardInvoicePayment = (
+    payment: CreditCardInvoicePayment,
+  ) => {
+    if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    const formattedAmount = new Intl.NumberFormat("pt-BR", {
+      style: "currency",
+      currency: dashboardConfig.currency || "BRL",
+    }).format(payment.amount || 0);
+    setConfirmModal({
+      isOpen: true,
+      title: "Estornar Pagamento de Fatura",
+      message: `Deseja estornar o pagamento de ${formattedAmount} referente à fatura ${payment.invoiceMonth}? O lançamento na conta bancária também será removido.`,
+      variant: "danger",
+      onConfirm: async () => {
+        setConfirmModal((prev) => ({ ...prev, isOpen: false }));
+        const result = await dataService.deleteCreditCardInvoicePayment(
+          effectiveId,
+          payment,
+        );
+        if (!result.ok) {
+          alert(result.error || "Não foi possível estornar o pagamento.");
+          return;
+        }
+        await fetchData(effectiveId);
+      },
+    });
+  };
+
+  const handleOpenCardPurchaseModal = (cardId: string) => {
+    setEditingTransaction(null);
+    setModalInitialType("EXPENSE");
+    setModalInitialCardId(cardId);
+    setIsModalOpen(true);
+  };
+
   const handleNavClick = (view: ViewState) => {
     setActiveView(view);
     setIsMobileMenuOpen(false);
@@ -937,6 +1098,7 @@ export default function App() {
 
   const handleOpenTransactionModal = (type: TransactionType) => {
     setEditingTransaction(null);
+    setModalInitialCardId(undefined);
     setModalInitialType(type);
     setIsModalOpen(true);
   };
@@ -990,6 +1152,7 @@ export default function App() {
               accounts={accounts}
               categories={categories}
               contacts={contacts}
+              creditCards={creditCards}
               onDelete={deleteTransaction}
               onEdit={(t) => {
                 setEditingTransaction(t);
@@ -1007,9 +1170,36 @@ export default function App() {
           <div className="w-full">
             <ContactManager
               contacts={contacts}
+              transactions={transactions}
+              creditCards={creditCards}
+              accounts={accounts}
+              paymentMethods={paymentMethods}
+              onSettleTransaction={handleSettleTransaction}
               onAdd={handleAddContact}
               onEdit={handleEditContact}
               onDelete={handleDeleteContact}
+            />
+          </div>
+        );
+
+      case "CREDIT_CARDS":
+        return (
+          <div className="w-full">
+            <CreditCardManager
+              creditCards={creditCards}
+              transactions={transactions}
+              invoicePayments={creditCardInvoicePayments}
+              transactionSplits={transactionSplits}
+              accounts={accounts}
+              categories={categories}
+              contacts={contacts}
+              currency={dashboardConfig.currency}
+              onCreateCard={handleCreateCreditCard}
+              onUpdateCard={handleUpdateCreditCard}
+              onDeleteCard={handleDeleteCreditCard}
+              onPayInvoice={handlePayCreditCardInvoice}
+              onDeleteInvoicePayment={handleDeleteCreditCardInvoicePayment}
+              onNewCardPurchase={handleOpenCardPurchaseModal}
             />
           </div>
         );
@@ -1357,6 +1547,11 @@ export default function App() {
                   icon: "M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z",
                 },
                 {
+                  view: "CREDIT_CARDS",
+                  label: "Cartões",
+                  icon: "M2.25 8.25h19.5M2.25 9h19.5m-16.5 5.25h6m-6 2.25h3m-3.75 3h15a2.25 2.25 0 002.25-2.25V6.75A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25v10.5A2.25 2.25 0 004.5 19.5z",
+                },
+                {
                   view: "CATEGORIES",
                   label: "Categorias",
                   icon: "M7 7h.01M7 11h.01M7 15h.01M11 7h8M11 11h8M11 15h8",
@@ -1564,11 +1759,14 @@ export default function App() {
         onClose={() => {
           setIsModalOpen(false);
           setEditingTransaction(null);
+          setModalInitialCardId(undefined);
         }}
         accounts={accounts}
         categories={categories}
         paymentMethods={paymentMethods}
         contacts={contacts}
+        creditCards={creditCards}
+        initialCardId={modalInitialCardId}
         initialData={editingTransaction}
         initialType={modalInitialType}
         currency={dashboardConfig.currency}

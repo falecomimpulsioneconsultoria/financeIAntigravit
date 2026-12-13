@@ -63,6 +63,7 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
 
       transactions.forEach(t => {
           if (t.status !== 'PAID') return;
+          if (t.type === 'TRANSFER' || t.isCardInvoicePayment) return;
           if (t.date < startDate || t.date > endDate) return;
           if (top15Filter !== 'ALL' && t.type !== top15Filter) return;
 
@@ -113,11 +114,11 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
            if (remaining > 0) {
                if (t.date === today) {
                  if (t.type === 'INCOME') receive += remaining;
-                 if (t.type === 'EXPENSE') pay += remaining;
+                 if (t.type === 'EXPENSE' && !t.isCardInvoicePayment) pay += remaining;
                }
                if (t.date < today) {
                   if (t.type === 'INCOME') overdueRec += remaining;
-                  if (t.type === 'EXPENSE') overduePay += remaining;
+                  if (t.type === 'EXPENSE' && !t.isCardInvoicePayment) overduePay += remaining;
                }
            }
        }
@@ -145,7 +146,7 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
                 
                 if (remaining > 0) {
                     if (t.type === 'INCOME') inc += remaining;
-                    if (t.type === 'EXPENSE') exp += remaining;
+                    if (t.type === 'EXPENSE' && !t.isCardInvoicePayment) exp += remaining;
                 }
             }
         });
@@ -197,7 +198,7 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
            if (isChild) {
                if (t.date === dateKey) {
                    if (t.type === 'INCOME') dailyIncome += t.amount;
-                   else dailyExpense += t.amount;
+                   else if (t.type === 'EXPENSE' && !t.isCardInvoicePayment) dailyExpense += t.amount;
                }
                return;
            }
@@ -208,7 +209,7 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
                    const remaining = Math.max(0, t.amount - totalPaidChildren);
                    if (t.status === 'PENDING') {
                        if (t.type === 'INCOME') dailyIncome += remaining;
-                       else dailyExpense += remaining;
+                       else if (t.type === 'EXPENSE' && !t.isCardInvoicePayment) dailyExpense += remaining;
                    }
                }
                return;
@@ -217,7 +218,7 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
            if (t.date === dateKey) {
                if (t.status === 'PENDING' || t.status === 'PAID') {
                    if (t.type === 'INCOME') dailyIncome += t.amount;
-                   else dailyExpense += t.amount;
+                   else if (t.type === 'EXPENSE' && !t.isCardInvoicePayment) dailyExpense += t.amount;
                }
            }
        });

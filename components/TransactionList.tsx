@@ -7,6 +7,7 @@ import {
   TransactionStatus,
   PaymentMethod,
   Contact,
+  CreditCard,
 } from "../types";
 import { MonthSelector } from "./ui/MonthSelector";
 import { Button } from "./ui/Button";
@@ -17,6 +18,7 @@ interface TransactionListProps {
   accounts: Account[];
   categories: Category[];
   contacts?: Contact[];
+  creditCards?: CreditCard[];
   onDelete: (id: string, force?: boolean) => void;
   onEdit: (transaction: Transaction) => void;
   onToggleStatus: (id: string) => void;
@@ -55,6 +57,7 @@ const TransactionRow: React.FC<{
   highlightedId?: string;
   visibleColumns: Record<string, boolean>;
   contacts?: Contact[];
+  creditCards?: CreditCard[];
 }> = ({
   tx,
   isChild = false,
@@ -72,8 +75,10 @@ const TransactionRow: React.FC<{
   highlightedId,
   visibleColumns,
   contacts = [],
+  creditCards = [],
 }) => {
-  const account = accounts.find((a) => a.id === tx.accountId);
+  const account = tx.accountId ? accounts.find((a) => a.id === tx.accountId) : undefined;
+  const creditCard = tx.creditCardId ? creditCards.find((c) => c.id === tx.creditCardId) : undefined;
   const category = categories.find((c) => c.id === tx.categoryId);
   const contact = contacts.find((c) => c.id === tx.contactId);
   const catCode = category ? categoryCodeMap.get(category.id) : "";
@@ -247,7 +252,7 @@ const TransactionRow: React.FC<{
         {/* DESCRIÇÃO */}
         {visibleColumns.descricao && (
         <td className="px-4 py-2 align-middle">
-          <div className="flex items-center gap-2">
+          <div className="flex items-center flex-wrap gap-1.5">
             <span
               className={`text-sm ${
                 isChild ? "text-gray-600 italic font-medium" : "text-gray-700"
@@ -262,6 +267,49 @@ const TransactionRow: React.FC<{
                 </span>
               )}
             </span>
+            {!isChild && tx.creditCardId && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-slate-100 text-slate-700 border border-slate-200 whitespace-nowrap"
+                title={creditCard ? `Cartão: ${creditCard.name}` : "Cartão de Crédito"}
+              >
+                <svg className="w-3 h-3 text-slate-500" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z"
+                  />
+                </svg>
+                {creditCard ? creditCard.name : "Cartão"}
+              </span>
+            )}
+            {!isChild && tx.cardPurchaseFormat && (
+              <span
+                className={`inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold border whitespace-nowrap ${
+                  tx.cardPurchaseFormat === "FULL"
+                    ? "bg-sky-50 text-sky-700 border-sky-200"
+                    : tx.cardPurchaseFormat === "THIRD_PARTY"
+                    ? "bg-amber-50 text-amber-700 border-amber-200"
+                    : "bg-teal-50 text-teal-700 border-teal-200"
+                }`}
+              >
+                {tx.cardPurchaseFormat === "FULL"
+                  ? "Integral"
+                  : tx.cardPurchaseFormat === "THIRD_PARTY"
+                  ? "Terceiros"
+                  : "Mista"}
+              </span>
+            )}
+            {!isChild && tx.isThirdPartyReimbursement && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200 whitespace-nowrap">
+                Reembolso Terceiro
+              </span>
+            )}
+            {!isChild && tx.isCardInvoicePayment && (
+              <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 whitespace-nowrap">
+                Pagto. Fatura
+              </span>
+            )}
             {!isChild && hasChildren && (
               <button
                 type="button"
@@ -300,9 +348,29 @@ const TransactionRow: React.FC<{
         {/* CONTA */}
         {visibleColumns.conta && (
         <td className="px-4 py-2 align-middle whitespace-nowrap">
-          <span className="text-xs text-gray-500 uppercase">
-            {account?.name || "-"}
-          </span>
+          {account ? (
+            <span className="text-xs text-gray-500 uppercase">
+              {account.name}
+            </span>
+          ) : creditCard ? (
+            <span
+              className="inline-flex items-center gap-1.5 text-xs text-slate-600 font-medium"
+              title={`Cartão de Crédito: ${creditCard.name}`}
+            >
+              <span
+                className="w-2 h-2 rounded-full shrink-0"
+                style={{ backgroundColor: creditCard.color || "#475569" }}
+              />
+              <span className="truncate max-w-[140px]">
+                {creditCard.name}
+                {creditCard.lastFourDigits ? ` •••• ${creditCard.lastFourDigits}` : ""}
+              </span>
+            </span>
+          ) : tx.creditCardId ? (
+            <span className="text-xs text-slate-500">Cartão</span>
+          ) : (
+            <span className="text-gray-300">-</span>
+          )}
         </td>
         )}
 
@@ -561,6 +629,7 @@ const TransactionRow: React.FC<{
             accounts={accounts}
             categories={categories}
             contacts={contacts}
+            creditCards={creditCards}
             categoryCodeMap={categoryCodeMap}
             childrenMap={childrenMap}
             expandedParents={expandedParents}
@@ -581,6 +650,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
   accounts,
   categories,
   contacts = [],
+  creditCards = [],
   onDelete,
   onEdit,
   onSettleTransaction,
@@ -636,6 +706,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
   const [filterAccount, setFilterAccount] = useState<string>("ALL");
   const [filterTag, setFilterTag] = useState<string>("ALL");
   const [filterContact, setFilterContact] = useState<string>("ALL");
+  const [onlyFixedExpenses, setOnlyFixedExpenses] = useState(false);
   const [categorySearch, setCategorySearch] = useState("");
   const [ignoreDate, setIgnoreDate] = useState(false);
   const [showCustomRange, setShowCustomRange] = useState(false);
@@ -773,7 +844,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
   }, [categories]);
 
   // Filtragem principal
-  const { roots, childrenMap, summary } = useMemo(() => {
+  const { roots, childrenMap, summary, fixedExpensesCount } = useMemo(() => {
     const allRoots = transactions.filter((t) => !t.parentId);
     const allChildren = transactions.filter((t) => t.parentId);
     const childrenMap = new Map<string, Transaction[]>();
@@ -784,7 +855,10 @@ export const TransactionList: React.FC<TransactionListProps> = ({
       childrenMap.set(c.parentId!, list);
     });
 
-    const filteredRoots = allRoots.filter((t) => {
+    const isFixedExpense = (t: Transaction) =>
+      t.type === "EXPENSE" && t.isRecurring && t.recurringType === "FIXED";
+
+    const matchesBaseFilters = (t: Transaction) => {
       // Filtro de Data
       if (!ignoreDate && (t.date < startDate || t.date > endDate)) return false;
 
@@ -830,6 +904,16 @@ export const TransactionList: React.FC<TransactionListProps> = ({
         return false;
 
       return true;
+    };
+
+    const fixedExpensesCount = allRoots.filter(
+      (t) => matchesBaseFilters(t) && isFixedExpense(t)
+    ).length;
+
+    const filteredRoots = allRoots.filter((t) => {
+      if (!matchesBaseFilters(t)) return false;
+      if (onlyFixedExpenses && !isFixedExpense(t)) return false;
+      return true;
     });
 
     const summary = filteredRoots.reduce(
@@ -844,7 +928,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
         if (t.type === "INCOME") {
           acc.incomeRealized += actualRealized;
           acc.incomePending += remaining;
-        } else {
+        } else if (t.type === "EXPENSE" && !t.isCardInvoicePayment) {
           acc.expenseRealized += actualRealized;
           acc.expensePending += remaining;
         }
@@ -862,6 +946,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
       roots: filteredRoots.sort((a, b) => b.date.localeCompare(a.date)),
       childrenMap,
       summary,
+      fixedExpensesCount,
     };
   }, [
     transactions,
@@ -873,9 +958,33 @@ export const TransactionList: React.FC<TransactionListProps> = ({
     filterAccount,
     filterTag,
     filterContact,
+    onlyFixedExpenses,
     ignoreDate,
     searchQuery,
   ]);
+
+  const hasActiveFilters =
+    filterType !== "ALL" ||
+    filterStatus !== "ALL" ||
+    filterCategory !== "ALL" ||
+    filterAccount !== "ALL" ||
+    filterTag !== "ALL" ||
+    filterContact !== "ALL" ||
+    onlyFixedExpenses ||
+    ignoreDate ||
+    searchQuery.trim() !== "";
+
+  const handleClearFilters = () => {
+    setFilterType("ALL");
+    setFilterStatus("ALL");
+    setFilterCategory("ALL");
+    setFilterAccount("ALL");
+    setFilterTag("ALL");
+    setFilterContact("ALL");
+    setOnlyFixedExpenses(false);
+    setIgnoreDate(false);
+    setSearchQuery("");
+  };
 
   const handleExportPdf = () => {
     if (roots.length === 0 || isExportingPdf) return;
@@ -887,6 +996,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
         accounts,
         categories,
         contacts,
+        creditCards,
         summary,
         filters: {
           startDate,
@@ -898,6 +1008,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
           filterAccount,
           filterTag,
           filterContact,
+          onlyFixedExpenses,
           searchQuery,
         },
         visibleColumns,
@@ -982,6 +1093,37 @@ export const TransactionList: React.FC<TransactionListProps> = ({
               </button>
             </div>
           )}
+
+          <button
+            type="button"
+            onClick={() => setOnlyFixedExpenses((prev) => !prev)}
+            aria-pressed={onlyFixedExpenses}
+            title="Filtrar somente despesas fixas recorrentes"
+            className={`flex items-center gap-2 px-3.5 py-2 rounded-lg text-sm font-medium transition-all h-[38px] border ${
+              onlyFixedExpenses
+                ? "bg-rose-50 text-rose-700 border-rose-300 shadow-sm ring-2 ring-rose-500/15"
+                : "bg-white text-gray-600 border-gray-200 hover:bg-gray-50 hover:border-gray-300"
+            }`}
+          >
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+              <path
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                strokeWidth={2}
+                d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+              />
+            </svg>
+            <span>Despesas Fixas</span>
+            <span
+              className={`inline-flex items-center justify-center min-w-[20px] h-5 px-1.5 rounded-full text-[11px] font-bold ${
+                onlyFixedExpenses
+                  ? "bg-rose-600 text-white"
+                  : "bg-gray-100 text-gray-600"
+              }`}
+            >
+              {fixedExpensesCount}
+            </span>
+          </button>
 
           <button
             onClick={() => setShowFilters(!showFilters)}
@@ -1163,14 +1305,14 @@ export const TransactionList: React.FC<TransactionListProps> = ({
           <div
             className={`shrink-0 transition-all duration-300 ease-in-out border-b border-gray-100 bg-gradient-to-r from-blue-50/50 to-white ${
               showFilters
-                ? "max-h-40 opacity-100 py-4 px-6"
+                ? "max-h-72 opacity-100 py-4 px-6"
                 : "max-h-0 opacity-0 overflow-hidden py-0 px-6 border-none"
             }`}
           >
             <div className="flex flex-col lg:flex-row justify-between gap-4 items-start lg:items-center">
               <div className="flex items-center gap-3 flex-wrap flex-1">
                 {/* Grupo de Filtros */}
-                <div className="flex items-center gap-2">
+                <div className="flex items-center gap-2 flex-wrap">
                   {/* Dropdown de Tipo Customizado */}
                   <div className="relative" ref={typeRef}>
                     <button
@@ -1644,6 +1786,54 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                     </svg>
                     {ignoreDate ? "Ver Período" : "Ver Tudo"}
                   </button>
+
+                  <button
+                    type="button"
+                    onClick={() => setOnlyFixedExpenses(!onlyFixedExpenses)}
+                    aria-pressed={onlyFixedExpenses}
+                    className={`h-[42px] flex items-center gap-2 px-4 rounded-xl text-[10px] font-bold transition-all border shadow-sm uppercase tracking-wide whitespace-nowrap ${
+                      onlyFixedExpenses
+                        ? "bg-rose-600 text-white border-rose-600 shadow-rose-200"
+                        : "bg-white text-gray-700 border-gray-200 hover:bg-gray-50"
+                    }`}
+                  >
+                    <svg
+                      className="w-4 h-4"
+                      fill="none"
+                      viewBox="0 0 24 24"
+                      stroke="currentColor"
+                    >
+                      <path
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                        strokeWidth={2}
+                        d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"
+                      />
+                    </svg>
+                    <span>Despesas Fixas</span>
+                    <span
+                      className={`px-1.5 py-0.5 rounded-full text-[9px] font-extrabold ${
+                        onlyFixedExpenses
+                          ? "bg-white/20 text-white"
+                          : "bg-gray-100 text-gray-500"
+                      }`}
+                    >
+                      {fixedExpensesCount}
+                    </span>
+                  </button>
+
+                  {hasActiveFilters && (
+                    <button
+                      type="button"
+                      onClick={handleClearFilters}
+                      className="h-[42px] flex items-center gap-1.5 px-3.5 rounded-xl text-[10px] font-bold transition-all border border-gray-200 bg-white text-gray-500 hover:text-rose-600 hover:border-rose-200 hover:bg-rose-50 uppercase tracking-wide whitespace-nowrap shadow-sm"
+                    >
+                      <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2.5} d="M6 18L18 6M6 6l12 12" />
+                      </svg>
+                      Limpar Filtros
+                    </button>
+                  )}
                 </div>
               </div>
 
@@ -1711,6 +1901,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                       accounts={accounts}
                       categories={categories}
                       contacts={contacts}
+                      creditCards={creditCards}
                       categoryCodeMap={categoryCodeMap}
                       childrenMap={childrenMap}
                       expandedParents={expandedParents}
@@ -1723,7 +1914,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                         setSettleAmount(b.toFixed(2));
                         setSettleDescription(`Baixa: ${t.description}`);
                         setSettleDate(new Date().toISOString().split("T")[0]);
-                        setSettleAccountId(t.accountId);
+                        setSettleAccountId(t.accountId || accounts[0]?.id || "");
                         setSettlePaymentMethodId(t.paymentMethodId || "");
                         setSettleTags(t.tags || []);
                         setSettleObservation(t.observation || "");
