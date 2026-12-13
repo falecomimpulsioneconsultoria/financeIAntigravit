@@ -183,6 +183,8 @@ export interface Transaction {
   isCardInvoicePayment?: boolean;
   isThirdPartyReimbursement?: boolean;
   sourceCardTransactionId?: string;
+  assetId?: string;
+  assetPaymentKind?: AssetPaymentKind;
 }
 
 export interface DescriptionSuggestion {
@@ -350,10 +352,12 @@ export interface CreditCardPurchasePayload {
   totalAmount: number;
   purchaseDate: string; // YYYY-MM-DD
   categoryId?: string;
+  reimbursementCategoryId?: string;
   contactId?: string;
   paymentMethodId?: string;
   receiptUrl?: string;
   installments?: number;
+  isFixedRecurring?: boolean;
   cardPurchaseFormat: CardPurchaseFormat;
   splitMode?: CardSplitMode;
   participants?: CardThirdPartySplitInput[];
@@ -421,6 +425,192 @@ export interface ContactBalanceSummary {
   overduePendingAmount: number;
   pendingCount: number;
   items: ContactBalanceItem[];
+}
+
+// =====================================================
+// MÓDULO DE PATRIMÔNIO
+// =====================================================
+export type AssetCategory =
+  | 'REAL_ESTATE'
+  | 'VEHICLE'
+  | 'INVESTMENT'
+  | 'CRYPTO_CURRENCY'
+  | 'BUSINESS_EQUITY'
+  | 'EQUIPMENT_GOODS'
+  | 'RIGHTS_OTHER';
+
+export type AssetLiquidity = 'HIGH' | 'MEDIUM' | 'LOW';
+export type AssetStatus = 'ACTIVE' | 'SOLD';
+export type AssetPaymentKind =
+  | 'INSTALLMENT'
+  | 'DOWN_PAYMENT'
+  | 'BALLOON'
+  | 'CONTRIBUTION';
+export type AssetDebtStatus = 'PAID_OFF' | 'FINANCING' | 'OVERDUE' | 'SOLD';
+
+export interface AssetValuation {
+  id: string;
+  assetId: string;
+  userId: string;
+  valuationDate: string; // YYYY-MM-DD
+  marketValue: number;
+  notes?: string;
+  createdAt: string;
+}
+
+export interface Asset {
+  id: string;
+  userId: string;
+  name: string;
+  category: AssetCategory;
+  subcategory?: string;
+  liquidity: AssetLiquidity;
+  status: AssetStatus;
+  acquisitionDate?: string; // YYYY-MM-DD
+  acquisitionValue?: number;
+  marketValue: number;
+  lastValuationDate?: string; // YYYY-MM-DD
+  isPaidOff: boolean;
+  financingLabel?: string;
+  institution?: string;
+  locationOrIdentifier?: string;
+  color: string;
+  notes?: string;
+  soldDate?: string; // YYYY-MM-DD
+  soldValue?: number;
+  createdAt: string;
+  updatedAt?: string;
+  valuations?: AssetValuation[];
+}
+
+export interface AssetInstallmentPlanInput {
+  installmentsCount: number;
+  inputMode: 'PER_INSTALLMENT' | 'TOTAL_AMOUNT';
+  amount: number;
+  firstDueDate: string; // YYYY-MM-DD
+  accountId?: string;
+  categoryId?: string;
+  paymentMethodId?: string;
+  contactId?: string;
+  descriptionPrefix?: string;
+}
+
+export interface AssetCustomPaymentInput {
+  description: string;
+  amount: number;
+  dueDate: string; // YYYY-MM-DD
+  paymentKind: AssetPaymentKind;
+  accountId?: string;
+  categoryId?: string;
+  paymentMethodId?: string;
+  contactId?: string;
+  status?: 'PENDING' | 'PAID';
+}
+
+export interface CreateAssetPayload {
+  name: string;
+  category: AssetCategory;
+  subcategory?: string;
+  liquidity: AssetLiquidity;
+  status?: AssetStatus;
+  acquisitionDate?: string;
+  acquisitionValue?: number;
+  marketValue: number;
+  lastValuationDate?: string;
+  isPaidOff: boolean;
+  financingLabel?: string;
+  institution?: string;
+  locationOrIdentifier?: string;
+  color?: string;
+  notes?: string;
+  installmentPlan?: AssetInstallmentPlanInput;
+  customPayments?: AssetCustomPaymentInput[];
+}
+
+export interface AssetInstallmentItem {
+  transaction: Transaction;
+  plannedAmount: number;
+  paidAmount: number;
+  remainingAmount: number;
+  status: 'PAID' | 'PARTIAL' | 'PENDING' | 'OVERDUE';
+  isOverdue: boolean;
+  daysOverdue: number;
+}
+
+export interface AssetCalculatedSummary {
+  assetId: string;
+  marketValue: number;
+  acquisitionValue?: number;
+  appreciationAmount?: number;
+  appreciationPercent?: number;
+  totalScheduled: number;
+  totalPaid: number;
+  outstandingDebt: number;
+  netEquity: number;
+  paidOffPercent: number;
+  totalInstallmentsCount: number;
+  paidInstallmentsCount: number;
+  partialInstallmentsCount: number;
+  pendingInstallmentsCount: number;
+  overdueInstallmentsCount: number;
+  overdueAmount: number;
+  nextDueInstallment?: AssetInstallmentItem;
+  effectiveStatus: AssetDebtStatus;
+  installments: AssetInstallmentItem[];
+}
+
+export interface AssetCategoryBreakdown {
+  category: AssetCategory;
+  label: string;
+  color: string;
+  count: number;
+  marketValue: number;
+  outstandingDebt: number;
+  netEquity: number;
+  shareOfGrossPercent: number;
+  shareOfNetPercent: number;
+}
+
+export interface AssetLiquidityBreakdown {
+  liquidity: AssetLiquidity;
+  label: string;
+  count: number;
+  marketValue: number;
+  outstandingDebt: number;
+  netEquity: number;
+  sharePercent: number;
+}
+
+export interface AssetMonthlyDebtScheduleItem {
+  monthKey: string;
+  label: string;
+  pendingAmount: number;
+  overdueAmount: number;
+  paidAmount: number;
+  totalAmount: number;
+  count: number;
+}
+
+export interface AssetPortfolioSummary {
+  activeAssetsCount: number;
+  soldAssetsCount: number;
+  paidOffAssetsCount: number;
+  financingAssetsCount: number;
+  overdueAssetsCount: number;
+  totalGrossAssets: number;
+  totalBankAccountsBalance: number;
+  totalGrossPatrimony: number;
+  totalOutstandingDebt: number;
+  totalOverdueDebt: number;
+  totalNetEquity: number;
+  totalAcquisitionValue: number;
+  totalAppreciation: number;
+  totalAppreciationPercent?: number;
+  overallPaidOffRatio: number;
+  byCategory: AssetCategoryBreakdown[];
+  byLiquidity: AssetLiquidityBreakdown[];
+  monthlySchedule: AssetMonthlyDebtScheduleItem[];
+  assetSummaries: Array<{ asset: Asset; summary: AssetCalculatedSummary }>;
 }
 
 

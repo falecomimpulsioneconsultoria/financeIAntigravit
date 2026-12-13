@@ -23,6 +23,7 @@ import { LoanManager } from "./components/loans/LoanManager";
 import { CreateLoanFormPayload } from "./components/loans/LoanFormModal";
 import { RegisterLoanPaymentPayload } from "./components/loans/LoanPaymentModal";
 import { CreditCardManager } from "./components/credit-cards/CreditCardManager";
+import { AssetManager } from "./components/assets/AssetManager";
 import {
   Transaction,
   Account,
@@ -40,6 +41,10 @@ import {
   CreditCardInvoicePayment,
   TransactionSplit,
   PayCreditCardInvoicePayload,
+  Asset,
+  CreateAssetPayload,
+  AssetInstallmentPlanInput,
+  AssetCustomPaymentInput,
 } from "./types";
 import { AuthScreen } from "./components/Auth";
 import { authService } from "./services/authService";
@@ -93,6 +98,7 @@ type ViewState =
   | "TAGS"
   | "CONTACTS"
   | "LOANS"
+  | "ASSETS"
   | "CREDIT_CARDS";
 
 export default function App() {
@@ -115,6 +121,7 @@ export default function App() {
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
   const [contacts, setContacts] = useState<Contact[]>([]);
   const [loans, setLoans] = useState<Loan[]>([]);
+  const [assets, setAssets] = useState<Asset[]>([]);
   const [creditCards, setCreditCards] = useState<CreditCard[]>([]);
   const [creditCardInvoicePayments, setCreditCardInvoicePayments] = useState<
     CreditCardInvoicePayment[]
@@ -235,7 +242,7 @@ export default function App() {
   const fetchData = async (userId: string) => {
     setLoadingData(true);
     try {
-      const [txs, accs, cats, methods, ctcts, sugs, lns, cards, cardPays, splits] = await Promise.all([
+      const [txs, accs, cats, methods, ctcts, sugs, lns, asts, cards, cardPays, splits] = await Promise.all([
         dataService.getTransactions(userId),
         dataService.getAccounts(userId),
         dataService.getCategories(userId),
@@ -243,6 +250,7 @@ export default function App() {
         dataService.getContacts(userId),
         dataService.getDescriptionSuggestions(userId),
         dataService.getLoans(userId),
+        dataService.getAssets(userId),
         dataService.getCreditCards(userId),
         dataService.getCreditCardInvoicePayments(userId),
         dataService.getTransactionSplits(userId),
@@ -254,6 +262,7 @@ export default function App() {
       setContacts(ctcts || []);
       setDescriptionSuggestions(sugs || []);
       setLoans(lns || []);
+      setAssets(asts || []);
       setCreditCards(cards || []);
       setCreditCardInvoicePayments(cardPays || []);
       setTransactionSplits(splits || []);
@@ -374,9 +383,11 @@ export default function App() {
         totalAmount: Number(data.amount || 0),
         purchaseDate: data.purchaseDate || data.date,
         categoryId: data.categoryId,
+        reimbursementCategoryId: data.cardReimbursementCategoryId,
         contactId: data.contactId,
         paymentMethodId: data.paymentMethodId,
         installments: data.cardInstallments || 1,
+        isFixedRecurring: data.cardIsFixedRecurring,
         cardPurchaseFormat: data.cardPurchaseFormat || "FULL",
         splitMode: data.cardSplitMode,
         participants: data.cardThirdParties,
@@ -420,6 +431,8 @@ export default function App() {
         isCardInvoicePayment: payload.isCardInvoicePayment ?? editingTransaction.isCardInvoicePayment,
         isThirdPartyReimbursement: payload.isThirdPartyReimbursement ?? editingTransaction.isThirdPartyReimbursement,
         sourceCardTransactionId: payload.sourceCardTransactionId ?? editingTransaction.sourceCardTransactionId,
+        assetId: payload.assetId ?? editingTransaction.assetId,
+        assetPaymentKind: payload.assetPaymentKind ?? editingTransaction.assetPaymentKind,
         groupId: payload.groupId ?? editingTransaction.groupId,
         installmentCurrent: payload.installmentCurrent ?? editingTransaction.installmentCurrent,
         installmentTotal: payload.installmentTotal ?? editingTransaction.installmentTotal,
@@ -491,6 +504,8 @@ export default function App() {
             isCardInvoicePayment: t.isCardInvoicePayment,
             isThirdPartyReimbursement: t.isThirdPartyReimbursement,
             sourceCardTransactionId: t.sourceCardTransactionId,
+            assetId: t.assetId,
+            assetPaymentKind: t.assetPaymentKind,
             groupId: t.groupId,
             installmentCurrent: t.installmentCurrent,
             installmentTotal: t.installmentTotal,
@@ -499,8 +514,23 @@ export default function App() {
       );
     }
 
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    const assetIdsToSync = new Set<string>();
+    if (editingTransaction.assetId) assetIdsToSync.add(editingTransaction.assetId);
+    if (payload.assetId) assetIdsToSync.add(payload.assetId);
+    if (editingTransaction.parentId) {
+      const parentAssetId = transactions.find((t) => t.id === editingTransaction.parentId)?.assetId;
+      if (parentAssetId) assetIdsToSync.add(parentAssetId);
+    }
+    for (const o of others) {
+      if (o.assetId) assetIdsToSync.add(o.assetId);
+    }
+    for (const assetId of assetIdsToSync) {
+      await dataService.syncAssetPaidOffStatus(effectiveId, assetId);
+    }
+
     // Balance is automatically recalculated by database trigger
-    await fetchData(currentUser.ownerId || currentUser.id);
+    await fetchData(effectiveId);
   };
 
   const deleteTransactionsByScope = async (
@@ -536,9 +566,22 @@ export default function App() {
         setConfirmModal((prev) => ({ ...prev, isOpen: false }));
         try {
           setLoadingData(true);
+          const effectiveId = currentUser.ownerId || currentUser.id;
+          const assetIdsToSync = new Set<string>();
+          for (const t of affected) {
+            const linkedAssetId =
+              t.assetId ||
+              (t.parentId
+                ? transactions.find((p) => p.id === t.parentId)?.assetId
+                : undefined);
+            if (linkedAssetId) assetIdsToSync.add(linkedAssetId);
+          }
           // Balance is automatically recalculated by database trigger
           await dataService.deleteTransactions(currentUser.id, [...ids]);
-          await fetchData(currentUser.ownerId || currentUser.id);
+          for (const assetId of assetIdsToSync) {
+            await dataService.syncAssetPaidOffStatus(effectiveId, assetId);
+          }
+          await fetchData(effectiveId);
         } catch (error) {
           console.error("Erro ao excluir:", error);
           alert("Ocorreu um erro ao excluir os lançamentos.");
@@ -589,9 +632,18 @@ export default function App() {
         setConfirmModal((prev) => ({ ...prev, isOpen: false }));
         try {
           setLoadingData(true);
+          const effectiveId = currentUser.ownerId || currentUser.id;
+          const affectedAssetId =
+            target.assetId ||
+            (target.parentId
+              ? transactions.find((p) => p.id === target.parentId)?.assetId
+              : undefined);
           // Balance is automatically recalculated by database trigger
           await dataService.deleteTransaction(currentUser.id, id);
-          await fetchData(currentUser.ownerId || currentUser.id);
+          if (affectedAssetId) {
+            await dataService.syncAssetPaidOffStatus(effectiveId, affectedAssetId);
+          }
+          await fetchData(effectiveId);
         } catch (error) {
           console.error("Erro ao excluir:", error);
           alert("Ocorreu um erro ao excluir o lançamento.");
@@ -688,8 +740,12 @@ export default function App() {
         });
       }
     }
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    if (parentTx.assetId) {
+      await dataService.syncAssetPaidOffStatus(effectiveId, parentTx.assetId);
+    }
     // Balance is automatically recalculated by database trigger
-    await fetchData(currentUser.ownerId || currentUser.id);
+    await fetchData(effectiveId);
   };
 
   const handleToggleStatus = async (id: string) => {
@@ -698,6 +754,7 @@ export default function App() {
     if (!target) return;
 
     setLoadingData(true);
+    const effectiveId = currentUser.ownerId || currentUser.id;
     try {
       const newStatus = target.status === "PAID" ? "PENDING" : "PAID";
 
@@ -715,31 +772,36 @@ export default function App() {
       await dataService.updateTransaction(currentUser.id, { ...target, status: newStatus });
 
       // 3. If it's a child, sync to parent
-      if (target.parentId) {
+      const parent = target.parentId
+        ? transactions.find(t => t.id === target.parentId)
+        : undefined;
+      if (target.parentId && parent) {
         const siblings = transactions.filter(t => t.parentId === target.parentId && t.id !== id);
         const allSiblingsPaid = siblings.every(s => s.status === "PAID");
-        const parent = transactions.find(t => t.id === target.parentId);
-        
-        if (parent) {
-          // Calculate total paid by children (including the current one being toggled)
-          const totalPaidByChildren = siblings
-            .filter(s => s.status === "PAID")
-            .reduce((sum, s) => sum + s.amount, 0)
-            + (newStatus === "PAID" ? target.amount : 0);
 
-          if (newStatus === "PAID" && allSiblingsPaid && totalPaidByChildren >= parent.amount - 0.01) {
-            await dataService.updateTransaction(currentUser.id, { ...parent, status: "PAID" });
-          } else if (newStatus === "PENDING") {
-            await dataService.updateTransaction(currentUser.id, { ...parent, status: "PENDING" });
-          }
+        // Calculate total paid by children (including the current one being toggled)
+        const totalPaidByChildren = siblings
+          .filter(s => s.status === "PAID")
+          .reduce((sum, s) => sum + s.amount, 0)
+          + (newStatus === "PAID" ? target.amount : 0);
+
+        if (newStatus === "PAID" && allSiblingsPaid && totalPaidByChildren >= parent.amount - 0.01) {
+          await dataService.updateTransaction(currentUser.id, { ...parent, status: "PAID" });
+        } else if (newStatus === "PENDING") {
+          await dataService.updateTransaction(currentUser.id, { ...parent, status: "PENDING" });
         }
+      }
+
+      const affectedAssetId = target.assetId || parent?.assetId;
+      if (affectedAssetId) {
+        await dataService.syncAssetPaidOffStatus(effectiveId, affectedAssetId);
       }
 
       // Balance is automatically recalculated by database trigger
     } catch (err) {
       console.error("Error toggling status:", err);
     } finally {
-      await fetchData(currentUser.ownerId || currentUser.id);
+      await fetchData(effectiveId);
       setLoadingData(false);
     }
   };
@@ -874,6 +936,7 @@ export default function App() {
       setTransactions([]);
       setAccounts([]);
       setCategories([]);
+      setAssets([]);
       setCreditCards([]);
       setCreditCardInvoicePayments([]);
       setTransactionSplits([]);
@@ -1091,6 +1154,82 @@ export default function App() {
     setIsModalOpen(true);
   };
 
+  // ---- ASSET (PATRIMÔNIO) HANDLERS ----
+  const handleCreateAsset = async (payload: CreateAssetPayload) => {
+    if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    const res = await dataService.createAsset(effectiveId, payload);
+    if (!res.ok) {
+      throw new Error(res.error || "Não foi possível cadastrar o patrimônio.");
+    }
+    await fetchData(effectiveId);
+  };
+
+  const handleUpdateAsset = async (asset: Asset) => {
+    if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    const res = await dataService.updateAsset(effectiveId, asset);
+    if (!res.ok) {
+      throw new Error(res.error || "Não foi possível atualizar o patrimônio.");
+    }
+    await fetchData(effectiveId);
+  };
+
+  const handleRecordAssetValuation = async (
+    assetId: string,
+    marketValue: number,
+    valuationDate: string,
+    notes?: string,
+  ) => {
+    if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    const res = await dataService.recordAssetValuation(
+      effectiveId,
+      assetId,
+      marketValue,
+      valuationDate,
+      notes,
+    );
+    if (!res.ok) {
+      throw new Error(res.error || "Não foi possível registrar a avaliação de mercado.");
+    }
+    await fetchData(effectiveId);
+  };
+
+  const handleAddAssetFuturePayments = async (
+    asset: Asset,
+    installmentPlan?: AssetInstallmentPlanInput,
+    customPayments?: AssetCustomPaymentInput[],
+  ) => {
+    if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    const res = await dataService.addAssetFuturePayments(
+      effectiveId,
+      asset,
+      installmentPlan,
+      customPayments,
+    );
+    if (!res.ok) {
+      throw new Error(res.error || "Não foi possível adicionar os pagamentos futuros.");
+    }
+    await fetchData(effectiveId);
+  };
+
+  const handleDeleteAsset = async (
+    asset: Asset,
+    deletePendingTransactions: boolean,
+  ) => {
+    if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    const res = await dataService.deleteAsset(effectiveId, asset.id, {
+      deletePendingTransactions,
+    });
+    if (!res.ok) {
+      throw new Error(res.error || "Não foi possível excluir o patrimônio.");
+    }
+    await fetchData(effectiveId);
+  };
+
   const handleNavClick = (view: ViewState) => {
     setActiveView(view);
     setIsMobileMenuOpen(false);
@@ -1153,6 +1292,7 @@ export default function App() {
               categories={categories}
               contacts={contacts}
               creditCards={creditCards}
+              assets={assets}
               onDelete={deleteTransaction}
               onEdit={(t) => {
                 setEditingTransaction(t);
@@ -1221,6 +1361,31 @@ export default function App() {
           </div>
         );
 
+      case "ASSETS":
+        return (
+          <div className="w-full">
+            <AssetManager
+              assets={assets}
+              transactions={transactions}
+              accounts={accounts}
+              categories={categories}
+              paymentMethods={paymentMethods}
+              contacts={contacts}
+              currency={dashboardConfig.currency}
+              onCreateAsset={handleCreateAsset}
+              onUpdateAsset={handleUpdateAsset}
+              onDeleteAsset={handleDeleteAsset}
+              onRecordValuation={handleRecordAssetValuation}
+              onAddFuturePayments={handleAddAssetFuturePayments}
+              onNavigateToTransactions={(start, end, highlightId) => {
+                setTransactionViewFilters({ start, end, highlightId });
+                setActiveView("TRANSACTIONS");
+              }}
+              onOpenReport={() => setActiveView("REPORTS")}
+            />
+          </div>
+        );
+
       case "ACCOUNTS":
         return (
           <div className="w-full">
@@ -1262,6 +1427,8 @@ export default function App() {
                 transactions={transactions}
                 categories={categories}
                 user={currentUser}
+                assets={assets}
+                accounts={accounts}
               />
             </div>
           )
@@ -1570,6 +1737,11 @@ export default function App() {
                   view: "LOANS",
                   label: "Empréstimos",
                   icon: "M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z",
+                },
+                {
+                  view: "ASSETS",
+                  label: "Patrimônio",
+                  icon: "M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4",
                 },
                 ...(permissions.viewReports
                   ? [

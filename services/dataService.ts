@@ -3,7 +3,9 @@ import {
   User, Account, Category, Transaction, FinancialSummary,
   PaymentMethod, Plan, Contact, Loan, LoanPayment, LoanLateFeeType, LoanPaymentType,
   CreditCard, CreditCardBrand, CreditCardInvoicePayment, TransactionSplit,
-  CreditCardPurchasePayload, PayCreditCardInvoicePayload, CardPurchaseFormat, CardSplitMode
+  CreditCardPurchasePayload, PayCreditCardInvoicePayload, CardPurchaseFormat, CardSplitMode,
+  Asset, AssetCategory, AssetLiquidity, AssetStatus, AssetPaymentKind, AssetValuation,
+  CreateAssetPayload, AssetInstallmentPlanInput, AssetCustomPaymentInput
 } from '../types';
 import { authService } from './authService';
 import {
@@ -18,6 +20,10 @@ import {
   computeInvoiceMonthAndDueDate,
   computePurchaseSplit,
 } from './creditCardCalculator';
+import {
+  ASSET_CATEGORY_CONFIG,
+  buildInstallmentSchedulePreview,
+} from './assetCalculator';
 
 
 const checkReadOnly = () => {
@@ -80,6 +86,8 @@ export const dataService = {
       isCardInvoicePayment: Boolean(t.is_card_invoice_payment),
       isThirdPartyReimbursement: Boolean(t.is_third_party_reimbursement),
       sourceCardTransactionId: t.source_card_transaction_id ?? undefined,
+      assetId: t.asset_id ?? undefined,
+      assetPaymentKind: (t.asset_payment_kind as AssetPaymentKind) ?? undefined,
     }));
 
   },
@@ -118,6 +126,8 @@ export const dataService = {
       is_card_invoice_payment: Boolean(transaction.isCardInvoicePayment),
       is_third_party_reimbursement: Boolean(transaction.isThirdPartyReimbursement),
       source_card_transaction_id: transaction.sourceCardTransactionId ?? null,
+      asset_id: transaction.assetId ?? null,
+      asset_payment_kind: transaction.assetPaymentKind ?? null,
     };
 
 
@@ -248,6 +258,8 @@ export const dataService = {
       is_card_invoice_payment: Boolean(transaction.isCardInvoicePayment),
       is_third_party_reimbursement: Boolean(transaction.isThirdPartyReimbursement),
       source_card_transaction_id: transaction.sourceCardTransactionId ?? null,
+      asset_id: transaction.assetId ?? null,
+      asset_payment_kind: transaction.assetPaymentKind ?? null,
     };
 
 
@@ -547,6 +559,8 @@ export const dataService = {
   resetUserData: async (userId: string, deleteCategories: boolean): Promise<void> => {
     checkReadOnly();
     await supabase.from('transactions').delete().eq('user_id', userId);
+    await supabase.from('asset_valuations').delete().eq('user_id', userId);
+    await supabase.from('assets').delete().eq('user_id', userId);
     await supabase.from('accounts').update({ balance: 0, initial_balance: 0 }).eq('user_id', userId);
     if (deleteCategories) {
       await supabase.from('categories').delete().eq('user_id', userId);
@@ -1294,9 +1308,26 @@ export const dataService = {
       return { ok: false, error: splitResult.error || 'Rateio inválido.' };
     }
 
-    const installments = Math.max(1, Math.trunc(payload.installments || 1));
-    const allocations = buildInstallmentSplits(splitResult, installments);
-    const groupId = installments > 1 ? crypto.randomUUID() : null;
+    const isFixedRecurring = Boolean(payload.isFixedRecurring);
+    const installments = isFixedRecurring
+      ? 1
+      : Math.max(1, Math.trunc(payload.installments || 1));
+    const allocations = isFixedRecurring
+      ? Array.from({ length: 12 }, (_, monthIndex) => ({
+          installmentIndex: monthIndex,
+          installmentNumber: 1,
+          totalAmount: roundMoney(payload.totalAmount),
+          ownerAmount: splitResult.ownerAmount,
+          thirdPartyAmount: splitResult.thirdPartyAmount,
+          participants: splitResult.participants.map((p) => ({
+            contactId: p.contactId,
+            splitMode: p.splitMode,
+            splitValue: p.splitValue,
+            amount: p.amount,
+          })),
+        }))
+      : buildInstallmentSplits(splitResult, installments);
+    const groupId = isFixedRecurring || installments > 1 ? crypto.randomUUID() : null;
     const description = payload.description.trim();
     const closingDay = Number(cardRow.closing_day);
     const dueDay = Number(cardRow.due_day);
@@ -1332,10 +1363,14 @@ export const dataService = {
         tags: payload.tags && payload.tags.length > 0 ? payload.tags : null,
         receipt_url: payload.receiptUrl || null,
         group_id: groupId,
-        is_recurring: installments > 1,
-        recurring_type: installments > 1 ? 'INSTALLMENT' : null,
-        installment_current: installments > 1 ? alloc.installmentNumber : null,
-        installment_total: installments > 1 ? installments : null,
+        is_recurring: isFixedRecurring || installments > 1,
+        recurring_type: isFixedRecurring
+          ? 'FIXED'
+          : installments > 1
+          ? 'INSTALLMENT'
+          : null,
+        installment_current: !isFixedRecurring && installments > 1 ? alloc.installmentNumber : null,
+        installment_total: !isFixedRecurring && installments > 1 ? installments : null,
         parent_id: null,
         contact_id: payload.contactId || null,
         credit_card_id: cardRow.id,
@@ -1361,17 +1396,21 @@ export const dataService = {
             payment_date: null,
             type: 'INCOME',
             status: 'PENDING',
-            category_id: null,
+            category_id: payload.reimbursementCategoryId || null,
             account_id: defaultAccountId,
             to_account_id: null,
             payment_method_id: null,
             observation: payload.observation?.trim() || null,
             tags: payload.tags && payload.tags.length > 0 ? payload.tags : null,
             group_id: null,
-            is_recurring: installments > 1,
-            recurring_type: installments > 1 ? 'INSTALLMENT' : null,
-            installment_current: installments > 1 ? alloc.installmentNumber : null,
-            installment_total: installments > 1 ? installments : null,
+            is_recurring: isFixedRecurring || installments > 1,
+            recurring_type: isFixedRecurring
+              ? 'FIXED'
+              : installments > 1
+              ? 'INSTALLMENT'
+              : null,
+            installment_current: !isFixedRecurring && installments > 1 ? alloc.installmentNumber : null,
+            installment_total: !isFixedRecurring && installments > 1 ? installments : null,
             parent_id: null,
             contact_id: participant.contactId,
             credit_card_id: cardRow.id,
@@ -1633,5 +1672,578 @@ export const dataService = {
 
     return { ok: true };
   },
+
+  // =====================================================
+  // --- ASSETS (PATRIMÔNIO) ---
+  // =====================================================
+
+  getAssets: async (userId: string): Promise<Asset[]> => {
+    const [assetsRes, valuationsRes] = await Promise.all([
+      supabase
+        .from('assets')
+        .select('*')
+        .eq('user_id', userId)
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('asset_valuations')
+        .select('*')
+        .eq('user_id', userId)
+        .order('valuation_date', { ascending: false })
+        .order('created_at', { ascending: false }),
+    ]);
+
+    if (assetsRes.error) {
+      console.error('Error fetching assets:', assetsRes.error.message);
+      return [];
+    }
+
+    const valuationsByAsset = new Map<string, AssetValuation[]>();
+    if (!valuationsRes.error && valuationsRes.data) {
+      for (const v of valuationsRes.data as any[]) {
+        const mapped: AssetValuation = {
+          id: v.id,
+          assetId: v.asset_id,
+          userId: v.user_id,
+          valuationDate: v.valuation_date,
+          marketValue: Number(v.market_value || 0),
+          notes: v.notes ?? undefined,
+          createdAt: v.created_at,
+        };
+        const list = valuationsByAsset.get(mapped.assetId) || [];
+        list.push(mapped);
+        valuationsByAsset.set(mapped.assetId, list);
+      }
+    }
+
+    return (assetsRes.data || []).map((a: any): Asset => ({
+      id: a.id,
+      userId: a.user_id,
+      name: a.name,
+      category: (a.category as AssetCategory) || 'RIGHTS_OTHER',
+      subcategory: a.subcategory ?? undefined,
+      liquidity: (a.liquidity as AssetLiquidity) || 'LOW',
+      status: (a.status as AssetStatus) || 'ACTIVE',
+      acquisitionDate: a.acquisition_date ?? undefined,
+      acquisitionValue:
+        a.acquisition_value !== null && a.acquisition_value !== undefined
+          ? Number(a.acquisition_value)
+          : undefined,
+      marketValue: Number(a.market_value || 0),
+      lastValuationDate: a.last_valuation_date ?? undefined,
+      isPaidOff: Boolean(a.is_paid_off),
+      financingLabel: a.financing_label ?? undefined,
+      institution: a.institution ?? undefined,
+      locationOrIdentifier: a.location_or_identifier ?? undefined,
+      color: a.color || '#2563EB',
+      notes: a.notes ?? undefined,
+      soldDate: a.sold_date ?? undefined,
+      soldValue:
+        a.sold_value !== null && a.sold_value !== undefined
+          ? Number(a.sold_value)
+          : undefined,
+      createdAt: a.created_at,
+      updatedAt: a.updated_at ?? undefined,
+      valuations: valuationsByAsset.get(a.id) || [],
+    }));
+  },
+
+  createAsset: async (
+    userId: string,
+    payload: CreateAssetPayload,
+  ): Promise<{
+    ok: boolean;
+    data?: Asset;
+    createdTransactionsCount?: number;
+    error?: string;
+  }> => {
+    checkReadOnly();
+
+    const now = new Date();
+    const todayISO = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+    const lastValuationDate =
+      payload.lastValuationDate || payload.acquisitionDate || todayISO;
+    const marketValue = roundMoney(payload.marketValue);
+    const acquisitionValue =
+      payload.acquisitionValue !== undefined && payload.acquisitionValue !== null
+        ? roundMoney(payload.acquisitionValue)
+        : null;
+    const defaultColor =
+      payload.color || ASSET_CATEGORY_CONFIG[payload.category]?.defaultColor || '#2563EB';
+
+    const assetId = crypto.randomUUID();
+    const transactionRows = buildAssetTransactionRows(
+      userId,
+      assetId,
+      payload.name.trim(),
+      payload.installmentPlan,
+      payload.customPayments,
+    );
+    const hasPendingTransactions = transactionRows.some(
+      (row) => row.status === 'PENDING',
+    );
+    const effectiveIsPaidOff = hasPendingTransactions
+      ? false
+      : Boolean(payload.isPaidOff);
+
+    const { data: assetRow, error: assetErr } = await supabase
+      .from('assets')
+      .insert([
+        {
+          id: assetId,
+          user_id: userId,
+          name: payload.name.trim(),
+          category: payload.category,
+          subcategory: payload.subcategory?.trim() || null,
+          liquidity: payload.liquidity,
+          status: payload.status || 'ACTIVE',
+          acquisition_date: payload.acquisitionDate || null,
+          acquisition_value: acquisitionValue,
+          market_value: marketValue,
+          last_valuation_date: lastValuationDate,
+          is_paid_off: effectiveIsPaidOff,
+          financing_label: payload.financingLabel?.trim() || null,
+          institution: payload.institution?.trim() || null,
+          location_or_identifier: payload.locationOrIdentifier?.trim() || null,
+          color: defaultColor,
+          notes: payload.notes?.trim() || null,
+        },
+      ])
+      .select()
+      .single();
+
+    if (assetErr || !assetRow) {
+      console.error('Error creating asset:', assetErr?.message);
+      return { ok: false, error: assetErr?.message || 'Erro ao criar bem.' };
+    }
+
+    const { data: valRow, error: valErr } = await supabase
+      .from('asset_valuations')
+      .insert([
+        {
+          asset_id: assetRow.id,
+          user_id: userId,
+          valuation_date: lastValuationDate,
+          market_value: marketValue,
+          notes: 'Avaliação inicial',
+        },
+      ])
+      .select()
+      .single();
+
+    if (valErr) {
+      console.error('Error creating initial asset valuation:', valErr.message);
+      await supabase.from('assets').delete().eq('id', assetRow.id).eq('user_id', userId);
+      return { ok: false, error: valErr.message };
+    }
+
+    if (transactionRows.length > 0) {
+      const { error: txErr } = await supabase
+        .from('transactions')
+        .insert(transactionRows);
+      if (txErr) {
+        console.error('Error creating asset transactions:', txErr.message);
+        await supabase.from('assets').delete().eq('id', assetRow.id).eq('user_id', userId);
+        return { ok: false, error: txErr.message };
+      }
+    }
+
+    const mappedValuations: AssetValuation[] = valRow
+      ? [
+          {
+            id: valRow.id,
+            assetId: valRow.asset_id,
+            userId: valRow.user_id,
+            valuationDate: valRow.valuation_date,
+            marketValue: Number(valRow.market_value || 0),
+            notes: valRow.notes ?? undefined,
+            createdAt: valRow.created_at,
+          },
+        ]
+      : [];
+
+    const mappedAsset: Asset = {
+      id: assetRow.id,
+      userId: assetRow.user_id,
+      name: assetRow.name,
+      category: (assetRow.category as AssetCategory) || 'RIGHTS_OTHER',
+      subcategory: assetRow.subcategory ?? undefined,
+      liquidity: (assetRow.liquidity as AssetLiquidity) || 'LOW',
+      status: (assetRow.status as AssetStatus) || 'ACTIVE',
+      acquisitionDate: assetRow.acquisition_date ?? undefined,
+      acquisitionValue:
+        assetRow.acquisition_value !== null && assetRow.acquisition_value !== undefined
+          ? Number(assetRow.acquisition_value)
+          : undefined,
+      marketValue: Number(assetRow.market_value || 0),
+      lastValuationDate: assetRow.last_valuation_date ?? undefined,
+      isPaidOff: Boolean(assetRow.is_paid_off),
+      financingLabel: assetRow.financing_label ?? undefined,
+      institution: assetRow.institution ?? undefined,
+      locationOrIdentifier: assetRow.location_or_identifier ?? undefined,
+      color: assetRow.color || '#2563EB',
+      notes: assetRow.notes ?? undefined,
+      soldDate: assetRow.sold_date ?? undefined,
+      soldValue:
+        assetRow.sold_value !== null && assetRow.sold_value !== undefined
+          ? Number(assetRow.sold_value)
+          : undefined,
+      createdAt: assetRow.created_at,
+      updatedAt: assetRow.updated_at ?? undefined,
+      valuations: mappedValuations,
+    };
+
+    return {
+      ok: true,
+      data: mappedAsset,
+      createdTransactionsCount: transactionRows.length,
+    };
+  },
+
+  updateAsset: async (
+    userId: string,
+    asset: Asset,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    checkReadOnly();
+
+    const { error } = await supabase
+      .from('assets')
+      .update({
+        name: asset.name.trim(),
+        category: asset.category,
+        subcategory: asset.subcategory?.trim() || null,
+        liquidity: asset.liquidity,
+        status: asset.status,
+        acquisition_date: asset.acquisitionDate || null,
+        acquisition_value:
+          asset.acquisitionValue !== undefined && asset.acquisitionValue !== null
+            ? roundMoney(asset.acquisitionValue)
+            : null,
+        market_value: roundMoney(asset.marketValue),
+        last_valuation_date: asset.lastValuationDate || null,
+        is_paid_off: Boolean(asset.isPaidOff),
+        financing_label: asset.financingLabel?.trim() || null,
+        institution: asset.institution?.trim() || null,
+        location_or_identifier: asset.locationOrIdentifier?.trim() || null,
+        color: asset.color || '#2563EB',
+        notes: asset.notes?.trim() || null,
+        sold_date: asset.status === 'SOLD' ? asset.soldDate || null : null,
+        sold_value:
+          asset.status === 'SOLD' &&
+          asset.soldValue !== undefined &&
+          asset.soldValue !== null
+            ? roundMoney(asset.soldValue)
+            : null,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', asset.id)
+      .eq('user_id', userId);
+
+    if (error) {
+      console.error('Error updating asset:', error.message);
+      return { ok: false, error: error.message };
+    }
+
+    return { ok: true };
+  },
+
+  recordAssetValuation: async (
+    userId: string,
+    assetId: string,
+    marketValue: number,
+    valuationDate: string,
+    notes?: string,
+  ): Promise<{ ok: boolean; error?: string }> => {
+    checkReadOnly();
+
+    const normalizedValue = roundMoney(marketValue);
+    if (normalizedValue < 0) {
+      return { ok: false, error: 'O valor de mercado não pode ser negativo.' };
+    }
+
+    const { error: valErr } = await supabase.from('asset_valuations').insert([
+      {
+        asset_id: assetId,
+        user_id: userId,
+        valuation_date: valuationDate,
+        market_value: normalizedValue,
+        notes: notes?.trim() || null,
+      },
+    ]);
+
+    if (valErr) {
+      console.error('Error recording asset valuation:', valErr.message);
+      return { ok: false, error: valErr.message };
+    }
+
+    const { error: assetErr } = await supabase
+      .from('assets')
+      .update({
+        market_value: normalizedValue,
+        last_valuation_date: valuationDate,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', assetId)
+      .eq('user_id', userId);
+
+    if (assetErr) {
+      console.error('Error updating asset market value:', assetErr.message);
+      return { ok: false, error: assetErr.message };
+    }
+
+    return { ok: true };
+  },
+
+  addAssetFuturePayments: async (
+    userId: string,
+    asset: Asset,
+    installmentPlan?: AssetInstallmentPlanInput,
+    customPayments?: AssetCustomPaymentInput[],
+  ): Promise<{ ok: boolean; createdCount?: number; error?: string }> => {
+    checkReadOnly();
+
+    const transactionRows = buildAssetTransactionRows(
+      userId,
+      asset.id,
+      asset.name,
+      installmentPlan,
+      customPayments,
+    );
+
+    if (transactionRows.length === 0) {
+      return { ok: true, createdCount: 0 };
+    }
+
+    const { error } = await supabase
+      .from('transactions')
+      .insert(transactionRows);
+
+    if (error) {
+      console.error('Error adding asset future payments:', error.message);
+      return { ok: false, error: error.message };
+    }
+
+    await dataService.syncAssetPaidOffStatus(userId, asset.id);
+
+    return { ok: true, createdCount: transactionRows.length };
+  },
+
+  syncAssetPaidOffStatus: async (
+    userId: string,
+    assetId: string,
+  ): Promise<void> => {
+    const { data: rootRows, error: rootErr } = await supabase
+      .from('transactions')
+      .select('id, amount, status')
+      .eq('user_id', userId)
+      .eq('asset_id', assetId)
+      .is('parent_id', null);
+
+    if (rootErr || !rootRows) {
+      if (rootErr) {
+        console.error('Error syncing asset paid off status:', rootErr.message);
+      }
+      return;
+    }
+
+    if (rootRows.length === 0) {
+      return;
+    }
+
+    const rootIds = rootRows.map((r: any) => r.id);
+    const { data: childRows } = await supabase
+      .from('transactions')
+      .select('parent_id, amount, status')
+      .eq('user_id', userId)
+      .in('parent_id', rootIds);
+
+    const childrenByParent = new Map<string, any[]>();
+    for (const c of childRows || []) {
+      const list = childrenByParent.get(c.parent_id) || [];
+      list.push(c);
+      childrenByParent.set(c.parent_id, list);
+    }
+
+    let totalRemaining = 0;
+    for (const root of rootRows as any[]) {
+      const planned = roundMoney(Number(root.amount || 0));
+      const children = childrenByParent.get(root.id) || [];
+      const paid =
+        children.length > 0
+          ? roundMoney(
+              children
+                .filter((c) => c.status === 'PAID')
+                .reduce((acc, c) => acc + Number(c.amount || 0), 0),
+            )
+          : root.status === 'PAID'
+            ? planned
+            : 0;
+      totalRemaining = roundMoney(totalRemaining + Math.max(0, planned - paid));
+    }
+
+    const isPaidOff = totalRemaining <= 0.01;
+    const { error: updateErr } = await supabase
+      .from('assets')
+      .update({
+        is_paid_off: isPaidOff,
+        updated_at: new Date().toISOString(),
+      })
+      .eq('id', assetId)
+      .eq('user_id', userId);
+
+    if (updateErr) {
+      console.error('Error updating asset is_paid_off:', updateErr.message);
+    }
+  },
+
+  deleteAsset: async (
+    userId: string,
+    assetId: string,
+    options?: { deletePendingTransactions?: boolean },
+  ): Promise<{ ok: boolean; error?: string }> => {
+    checkReadOnly();
+
+    if (options?.deletePendingTransactions) {
+      const { data: pendingRoots, error: fetchErr } = await supabase
+        .from('transactions')
+        .select('id')
+        .eq('user_id', userId)
+        .eq('asset_id', assetId)
+        .eq('status', 'PENDING')
+        .is('parent_id', null);
+
+      if (fetchErr) {
+        console.error('Error fetching pending asset transactions:', fetchErr.message);
+        return { ok: false, error: fetchErr.message };
+      }
+
+      const pendingIds = (pendingRoots || []).map((r: any) => r.id);
+      if (pendingIds.length > 0) {
+        const { data: paidChildren, error: childErr } = await supabase
+          .from('transactions')
+          .select('parent_id')
+          .eq('user_id', userId)
+          .eq('status', 'PAID')
+          .in('parent_id', pendingIds);
+
+        if (childErr) {
+          console.error('Error checking paid children of asset transactions:', childErr.message);
+          return { ok: false, error: childErr.message };
+        }
+
+        const parentsWithPaidChildren = new Set(
+          (paidChildren || []).map((c: any) => c.parent_id),
+        );
+        const deletableIds = pendingIds.filter(
+          (id: string) => !parentsWithPaidChildren.has(id),
+        );
+
+        if (deletableIds.length > 0) {
+          const { error: delTxErr } = await supabase
+            .from('transactions')
+            .delete()
+            .in('id', deletableIds)
+            .eq('user_id', userId);
+
+          if (delTxErr) {
+            console.error('Error deleting pending asset transactions:', delTxErr.message);
+            return { ok: false, error: delTxErr.message };
+          }
+        }
+      }
+    }
+
+    const { error } = await supabase
+      .from('assets')
+      .delete()
+      .eq('id', assetId)
+      .eq('user_id', userId);
+
+    if (error) {
+      console.error('Error deleting asset:', error.message);
+      return { ok: false, error: error.message };
+    }
+
+    return { ok: true };
+  },
 };
+
+function buildAssetTransactionRows(
+  userId: string,
+  assetId: string,
+  assetName: string,
+  installmentPlan?: AssetInstallmentPlanInput,
+  customPayments?: AssetCustomPaymentInput[],
+): any[] {
+  const rows: any[] = [];
+
+  if (installmentPlan && installmentPlan.installmentsCount > 0 && installmentPlan.amount > 0) {
+    const schedule = buildInstallmentSchedulePreview(assetName, installmentPlan);
+    const groupId = schedule.length > 1 ? crypto.randomUUID() : null;
+
+    for (const item of schedule) {
+      rows.push({
+        id: crypto.randomUUID(),
+        user_id: userId,
+        description: item.description,
+        amount: item.amount,
+        date: item.dueDate,
+        payment_date: null,
+        type: 'EXPENSE',
+        status: 'PENDING',
+        category_id: installmentPlan.categoryId || null,
+        account_id: installmentPlan.accountId || null,
+        to_account_id: null,
+        payment_method_id: installmentPlan.paymentMethodId || null,
+        observation: null,
+        tags: ['Patrimônio'],
+        receipt_url: null,
+        group_id: groupId,
+        is_recurring: schedule.length > 1,
+        recurring_type: schedule.length > 1 ? 'INSTALLMENT' : null,
+        installment_current: schedule.length > 1 ? item.installmentCurrent : null,
+        installment_total: schedule.length > 1 ? item.installmentTotal : null,
+        parent_id: null,
+        contact_id: installmentPlan.contactId || null,
+        asset_id: assetId,
+        asset_payment_kind: 'INSTALLMENT' as AssetPaymentKind,
+      });
+    }
+  }
+
+  if (customPayments && customPayments.length > 0) {
+    for (const cp of customPayments) {
+      const amount = roundMoney(cp.amount);
+      if (amount <= 0 || !cp.dueDate) continue;
+      const status = cp.status === 'PAID' ? 'PAID' : 'PENDING';
+      rows.push({
+        id: crypto.randomUUID(),
+        user_id: userId,
+        description: cp.description.trim() || `${assetName}`,
+        amount,
+        date: cp.dueDate,
+        payment_date: status === 'PAID' ? cp.dueDate : null,
+        type: 'EXPENSE',
+        status,
+        category_id: cp.categoryId || null,
+        account_id: cp.accountId || null,
+        to_account_id: null,
+        payment_method_id: cp.paymentMethodId || null,
+        observation: null,
+        tags: ['Patrimônio'],
+        receipt_url: null,
+        group_id: null,
+        is_recurring: false,
+        recurring_type: null,
+        installment_current: null,
+        installment_total: null,
+        parent_id: null,
+        contact_id: cp.contactId || null,
+        asset_id: assetId,
+        asset_payment_kind: cp.paymentKind,
+      });
+    }
+  }
+
+  return rows;
+}
 

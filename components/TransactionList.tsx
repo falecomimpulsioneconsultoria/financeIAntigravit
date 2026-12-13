@@ -8,6 +8,7 @@ import {
   PaymentMethod,
   Contact,
   CreditCard,
+  Asset,
 } from "../types";
 import { MonthSelector } from "./ui/MonthSelector";
 import { Button } from "./ui/Button";
@@ -19,6 +20,7 @@ interface TransactionListProps {
   categories: Category[];
   contacts?: Contact[];
   creditCards?: CreditCard[];
+  assets?: Asset[];
   onDelete: (id: string, force?: boolean) => void;
   onEdit: (transaction: Transaction) => void;
   onToggleStatus: (id: string) => void;
@@ -58,6 +60,7 @@ const TransactionRow: React.FC<{
   visibleColumns: Record<string, boolean>;
   contacts?: Contact[];
   creditCards?: CreditCard[];
+  assets?: Asset[];
 }> = ({
   tx,
   isChild = false,
@@ -76,9 +79,11 @@ const TransactionRow: React.FC<{
   visibleColumns,
   contacts = [],
   creditCards = [],
+  assets = [],
 }) => {
   const account = tx.accountId ? accounts.find((a) => a.id === tx.accountId) : undefined;
   const creditCard = tx.creditCardId ? creditCards.find((c) => c.id === tx.creditCardId) : undefined;
+  const linkedAsset = tx.assetId ? assets.find((a) => a.id === tx.assetId) : undefined;
   const category = categories.find((c) => c.id === tx.categoryId);
   const contact = contacts.find((c) => c.id === tx.contactId);
   const catCode = category ? categoryCodeMap.get(category.id) : "";
@@ -308,6 +313,24 @@ const TransactionRow: React.FC<{
             {!isChild && tx.isCardInvoicePayment && (
               <span className="inline-flex items-center px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-blue-50 text-blue-700 border border-blue-200 whitespace-nowrap">
                 Pagto. Fatura
+              </span>
+            )}
+            {!isChild && tx.assetId && (
+              <span
+                className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-md text-[10px] font-semibold bg-teal-50 text-teal-700 border border-teal-200 whitespace-nowrap"
+                title={`Patrimônio vinculado: ${linkedAsset ? linkedAsset.name : "Patrimônio"}`}
+              >
+                <svg className="w-3 h-3 text-teal-600 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                  <path
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeWidth={2}
+                    d="M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4"
+                  />
+                </svg>
+                <span className="truncate max-w-[130px]">
+                  {linkedAsset ? linkedAsset.name : "Patrimônio"}
+                </span>
               </span>
             )}
             {!isChild && hasChildren && (
@@ -630,6 +653,7 @@ const TransactionRow: React.FC<{
             categories={categories}
             contacts={contacts}
             creditCards={creditCards}
+            assets={assets}
             categoryCodeMap={categoryCodeMap}
             childrenMap={childrenMap}
             expandedParents={expandedParents}
@@ -651,6 +675,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
   categories,
   contacts = [],
   creditCards = [],
+  assets = [],
   onDelete,
   onEdit,
   onSettleTransaction,
@@ -706,6 +731,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
   const [filterAccount, setFilterAccount] = useState<string>("ALL");
   const [filterTag, setFilterTag] = useState<string>("ALL");
   const [filterContact, setFilterContact] = useState<string>("ALL");
+  const [filterAsset, setFilterAsset] = useState<string>("ALL");
   const [onlyFixedExpenses, setOnlyFixedExpenses] = useState(false);
   const [categorySearch, setCategorySearch] = useState("");
   const [ignoreDate, setIgnoreDate] = useState(false);
@@ -896,6 +922,12 @@ export const TransactionList: React.FC<TransactionListProps> = ({
       if (filterContact !== "ALL" && t.contactId !== filterContact)
         return false;
 
+      // Filtro de Patrimônio
+      if (filterAsset === "ONLY_LINKED" && !t.assetId)
+        return false;
+      if (filterAsset !== "ALL" && filterAsset !== "ONLY_LINKED" && t.assetId !== filterAsset)
+        return false;
+
       // Busca Texto
       if (
         searchQuery &&
@@ -958,6 +990,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
     filterAccount,
     filterTag,
     filterContact,
+    filterAsset,
     onlyFixedExpenses,
     ignoreDate,
     searchQuery,
@@ -970,6 +1003,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
     filterAccount !== "ALL" ||
     filterTag !== "ALL" ||
     filterContact !== "ALL" ||
+    filterAsset !== "ALL" ||
     onlyFixedExpenses ||
     ignoreDate ||
     searchQuery.trim() !== "";
@@ -981,6 +1015,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
     setFilterAccount("ALL");
     setFilterTag("ALL");
     setFilterContact("ALL");
+    setFilterAsset("ALL");
     setOnlyFixedExpenses(false);
     setIgnoreDate(false);
     setSearchQuery("");
@@ -1305,7 +1340,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
           <div
             className={`shrink-0 transition-all duration-300 ease-in-out border-b border-gray-100 bg-gradient-to-r from-blue-50/50 to-white ${
               showFilters
-                ? "max-h-72 opacity-100 py-4 px-6"
+                ? "max-h-96 opacity-100 py-4 px-6"
                 : "max-h-0 opacity-0 overflow-hidden py-0 px-6 border-none"
             }`}
           >
@@ -1763,6 +1798,28 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                     </select>
                   )}
 
+                  {/* FILTRO PATRIMÔNIO */}
+                  {assets.length > 0 && (
+                    <select
+                      value={filterAsset}
+                      onChange={(e) => setFilterAsset(e.target.value)}
+                      aria-label="Filtrar por patrimônio"
+                      className={`h-[42px] px-3 rounded-xl text-[10px] font-bold border shadow-sm uppercase tracking-wide outline-none focus:ring-2 focus:ring-teal-500/20 ${
+                        filterAsset !== "ALL"
+                          ? "border-teal-200 text-teal-700 bg-teal-50"
+                          : "border-gray-200 text-gray-700 bg-white"
+                      }`}
+                    >
+                      <option value="ALL">Patrimônio</option>
+                      <option value="ONLY_LINKED">Somente Patrimônio</option>
+                      {assets.map((asset) => (
+                        <option key={asset.id} value={asset.id}>
+                          {asset.name}
+                        </option>
+                      ))}
+                    </select>
+                  )}
+
                   <button
                     onClick={() => setIgnoreDate(!ignoreDate)}
                     className={`h-[42px] flex items-center gap-2 px-4 rounded-xl text-[10px] font-bold transition-all border shadow-sm uppercase tracking-wide whitespace-nowrap ${
@@ -1902,6 +1959,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                       categories={categories}
                       contacts={contacts}
                       creditCards={creditCards}
+                      assets={assets}
                       categoryCodeMap={categoryCodeMap}
                       childrenMap={childrenMap}
                       expandedParents={expandedParents}

@@ -1,17 +1,20 @@
 // aria-label added for accessibility
 
 import React, { useState, useMemo } from 'react';
-import { Transaction, Category, TransactionType, DreCategory, User, AIAnalysisResult } from '../types';
+import { Transaction, Category, TransactionType, DreCategory, User, AIAnalysisResult, Asset, Account } from '../types';
 import { ResponsiveContainer, AreaChart, Area, XAxis, YAxis, Tooltip, CartesianGrid, BarChart, Bar, Cell, PieChart, Pie, Legend } from 'recharts';
 import { analyzeReport } from '../services/geminiService';
 import { Button } from './ui/Button';
 import { MonthSelector } from './ui/MonthSelector';
 import { AIAnalysisCard } from './AIAnalysisCard';
+import { AssetReportView } from './assets/AssetReportView';
 
 interface ReportsProps {
     transactions: Transaction[];
     categories: Category[];
     user: User;
+    assets?: Asset[];
+    accounts?: Account[];
 }
 
 const dreHierarchyMap: Record<string, string> = {
@@ -86,11 +89,11 @@ const DreRow = ({
     );
 };
 
-export const Reports: React.FC<ReportsProps> = ({ transactions, categories, user }) => {
+export const Reports: React.FC<ReportsProps> = ({ transactions, categories, user, assets = [], accounts = [] }) => {
     const [selectedDate, setSelectedDate] = useState(new Date());
     const [aiAnalysis, setAiAnalysis] = useState<AIAnalysisResult | null>(null);
     const [isAnalyzing, setIsAnalyzing] = useState(false);
-    const [activeTab, setActiveTab] = useState<'GENERAL' | 'DRE' | 'CATEGORY'>('GENERAL');
+    const [activeTab, setActiveTab] = useState<'GENERAL' | 'DRE' | 'CATEGORY' | 'ASSETS'>('GENERAL');
     const [isExporting, setIsExporting] = useState(false);
     const [breakdownVisibility, setBreakdownVisibility] = useState({ income: true, expense: true });
     const [collapsedBreakdownIds, setCollapsedBreakdownIds] = useState<Set<string>>(new Set());
@@ -460,29 +463,37 @@ export const Reports: React.FC<ReportsProps> = ({ transactions, categories, user
                     <button onClick={() => setActiveTab('GENERAL')} className={`flex-1 md:flex-none px-4 py-2 text-sm font-semibold rounded-md transition-all whitespace-nowrap ${activeTab === 'GENERAL' ? 'bg-white text-blue-700 shadow-sm ring-1 ring-black/5' : 'text-gray-500 hover:text-gray-700 hover:bg-gray-200/50'}`}>Visão Geral</button>
                     <button onClick={() => setActiveTab('CATEGORY')} className={`flex-1 md:flex-none px-4 py-2 text-sm font-semibold rounded-md transition-all whitespace-nowrap ${activeTab === 'CATEGORY' ? 'bg-white text-blue-700 shadow-sm ring-1 ring-black/5' : 'text-gray-500 hover:text-gray-700 hover:bg-gray-200/50'}`}>Por Categoria</button>
                     <button onClick={() => setActiveTab('DRE')} className={`flex-1 md:flex-none px-4 py-2 text-sm font-semibold rounded-md transition-all whitespace-nowrap ${activeTab === 'DRE' ? 'bg-white text-blue-700 shadow-sm ring-1 ring-black/5' : 'text-gray-500 hover:text-gray-700 hover:bg-gray-200/50'}`}>DRE Gerencial</button>
+                    <button onClick={() => setActiveTab('ASSETS')} className={`flex-1 md:flex-none px-4 py-2 text-sm font-semibold rounded-md transition-all whitespace-nowrap ${activeTab === 'ASSETS' ? 'bg-white text-emerald-700 shadow-sm ring-1 ring-black/5' : 'text-gray-500 hover:text-gray-700 hover:bg-gray-200/50'}`}>Patrimônio</button>
                 </div>
-                <div className="flex flex-col sm:flex-row gap-3 w-full md:w-auto items-center">
-                    <MonthSelector selectedDate={selectedDate} onChange={handleMonthChange} />
-                    <div className="h-6 w-px bg-gray-200 mx-1 hidden sm:block"></div>
-                    <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-gray-200 shadow-sm">
-                        <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">De:</span>
-                        <input
-                            type="date"
-                            value={filterStart}
-                            onChange={(e) => setFilterStart(e.target.value)}
-                            className="bg-transparent border-none p-0 text-xs font-bold text-gray-600 outline-none focus:ring-0"
-                        />
+                {activeTab === 'ASSETS' ? (
+                    <div className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full bg-emerald-50 border border-emerald-200 text-xs font-semibold text-emerald-700">
+                        <span className="h-2 w-2 rounded-full bg-emerald-500" />
+                        Posição Patrimonial Atual
                     </div>
-                    <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-gray-200 shadow-sm">
-                        <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Até:</span>
-                        <input
-                            type="date"
-                            value={filterEnd}
-                            onChange={(e) => setFilterEnd(e.target.value)}
-                            className="bg-transparent border-none p-0 text-xs font-bold text-gray-600 outline-none focus:ring-0"
-                        />
+                ) : (
+                    <div className="flex flex-col sm:flex-row gap-3 w-full md:w-auto items-center">
+                        <MonthSelector selectedDate={selectedDate} onChange={handleMonthChange} />
+                        <div className="h-6 w-px bg-gray-200 mx-1 hidden sm:block"></div>
+                        <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-gray-200 shadow-sm">
+                            <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">De:</span>
+                            <input
+                                type="date"
+                                value={filterStart}
+                                onChange={(e) => setFilterStart(e.target.value)}
+                                className="bg-transparent border-none p-0 text-xs font-bold text-gray-600 outline-none focus:ring-0"
+                            />
+                        </div>
+                        <div className="flex items-center gap-2 bg-white px-3 py-1.5 rounded-lg border border-gray-200 shadow-sm">
+                            <span className="text-[10px] font-bold text-gray-400 uppercase tracking-wider">Até:</span>
+                            <input
+                                type="date"
+                                value={filterEnd}
+                                onChange={(e) => setFilterEnd(e.target.value)}
+                                className="bg-transparent border-none p-0 text-xs font-bold text-gray-600 outline-none focus:ring-0"
+                            />
+                        </div>
                     </div>
-                </div>
+                )}
             </div>
 
             {activeTab === 'GENERAL' && (
@@ -591,7 +602,18 @@ export const Reports: React.FC<ReportsProps> = ({ transactions, categories, user
                 </div>
             )}
 
-            <div className="mt-8"><AIAnalysisCard result={aiAnalysis} isLoading={isAnalyzing} onAnalyze={handleDeepAnalysis} title={activeTab === 'DRE' ? 'Consultor de DRE' : activeTab === 'CATEGORY' ? 'Consultor de Gastos' : 'Consultor Financeiro'} subtitle={activeTab === 'DRE' ? 'Analise a eficiência e margens' : activeTab === 'CATEGORY' ? 'Identifique gargalos' : 'Analise o fluxo de caixa'} buttonText={aiAnalysis ? 'Regerar Análise' : 'Gerar Análise IA'} /></div>
+            {activeTab === 'ASSETS' && (
+                <AssetReportView
+                    assets={assets}
+                    transactions={transactions}
+                    accounts={accounts}
+                    userName={user.name}
+                />
+            )}
+
+            {activeTab !== 'ASSETS' && (
+                <div className="mt-8"><AIAnalysisCard result={aiAnalysis} isLoading={isAnalyzing} onAnalyze={handleDeepAnalysis} title={activeTab === 'DRE' ? 'Consultor de DRE' : activeTab === 'CATEGORY' ? 'Consultor de Gastos' : 'Consultor Financeiro'} subtitle={activeTab === 'DRE' ? 'Analise a eficiência e margens' : activeTab === 'CATEGORY' ? 'Identifique gargalos' : 'Analise o fluxo de caixa'} buttonText={aiAnalysis ? 'Regerar Análise' : 'Gerar Análise IA'} /></div>
+            )}
         </div>
     );
 };
