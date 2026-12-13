@@ -2,6 +2,8 @@
 import React, { useState, useMemo } from 'react';
 import { Account, BankAccountType, Transaction } from '../types';
 import { Button } from './ui/Button';
+import { BankIcon } from './ui/BankIcon';
+import { BANK_CATALOG, detectBankFromName, normalizeText } from '../services/bankIcons';
 import { authService } from '../services/authService';
 import { NumericFormat } from 'react-number-format';
 
@@ -18,7 +20,8 @@ export const AccountList: React.FC<AccountListProps> = ({ accounts, transactions
   const [viewMode, setViewMode] = useState<'GRID' | 'LIST'>('GRID');
   const [isSaving, setIsSaving] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
-  const [formData, setFormData] = useState<Omit<Account, 'id'>>({ name: '', balance: 0, color: 'blue', type: 'CHECKING' });
+  const [formData, setFormData] = useState<Omit<Account, 'id'>>({ name: '', balance: 0, color: 'blue', type: 'CHECKING', icon: undefined });
+  const [bankSearch, setBankSearch] = useState('');
 
   const currentUser = authService.getCurrentUser();
   const canManage = currentUser?.activePermissions?.manageAccounts;
@@ -43,7 +46,8 @@ export const AccountList: React.FC<AccountListProps> = ({ accounts, transactions
   const totalProjected = useMemo(() => accountsWithProjection.reduce((acc, curr) => acc + curr.projectedBalance, 0), [accountsWithProjection]);
 
   const resetForm = () => {
-    setFormData({ name: '', balance: 0, color: 'blue', type: 'CHECKING' });
+    setFormData({ name: '', balance: 0, color: 'blue', type: 'CHECKING', icon: undefined });
+    setBankSearch('');
     setEditingId(null);
     setIsModalOpen(false);
     setIsSaving(false);
@@ -51,10 +55,21 @@ export const AccountList: React.FC<AccountListProps> = ({ accounts, transactions
 
   const handleEditClick = (account: Account) => {
     if (!canManage) return;
-    setFormData({ name: account.name, balance: account.balance, color: account.color, type: account.type || 'CHECKING' });
+    setFormData({ name: account.name, balance: account.balance, color: account.color, type: account.type || 'CHECKING', icon: account.icon });
+    setBankSearch('');
     setEditingId(account.id);
     setIsModalOpen(true);
   };
+
+  const detectedBank = useMemo(() => detectBankFromName(formData.name), [formData.name]);
+
+  const filteredBanks = useMemo(() => {
+    const q = normalizeText(bankSearch);
+    if (!q) return BANK_CATALOG;
+    return BANK_CATALOG.filter(
+      (b) => normalizeText(b.name).includes(q) || b.keywords.some((k) => normalizeText(k).includes(q)),
+    );
+  }, [bankSearch]);
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -142,7 +157,7 @@ export const AccountList: React.FC<AccountListProps> = ({ accounts, transactions
                 <div className={`h-1.5 w-full bg-gradient-to-r ${cfg.gradient}`}></div>
                 <div className="p-6 relative z-10">
                   <div className="flex justify-between items-start mb-4">
-                    <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${cfg.light} ${cfg.text}`}>{getTypeIcon(acc.type || 'CHECKING')}</div>
+                    <BankIcon account={acc} size="lg" />
                     {canManage && (
                       <div className="opacity-0 group-hover:opacity-100 transition-opacity flex gap-2">
                         <button onClick={() => handleEditClick(acc)} className="p-1.5 text-blue-600 bg-white border border-gray-100 hover:bg-blue-50 rounded-lg shadow-sm"><svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M15.232 5.232l3.536 3.536m-2.036-5.036a2.5 2.5 0 113.536 3.536L6.5 21.036H3v-3.572L16.732 3.732z" /></svg></button>
@@ -182,9 +197,7 @@ export const AccountList: React.FC<AccountListProps> = ({ accounts, transactions
                     <tr key={acc.id} className="hover:bg-gray-50/50 transition-colors group">
                       <td className="px-6 py-4 whitespace-nowrap">
                         <div className="flex items-center gap-3">
-                          <div className={`w-8 h-8 rounded-lg flex items-center justify-center ${cfg.light} ${cfg.text}`}>
-                            {getTypeIcon(acc.type || 'CHECKING')}
-                          </div>
+                          <BankIcon account={acc} size="md" />
                           <span className="font-bold text-gray-700">{acc.name}</span>
                         </div>
                       </td>
@@ -232,14 +245,63 @@ export const AccountList: React.FC<AccountListProps> = ({ accounts, transactions
 
       {isModalOpen && canManage && (
         <div className="fixed inset-0 z-[100] flex items-center justify-center p-4 bg-black/50 backdrop-blur-sm animate-fade-in">
-          <div className="bg-white rounded-2xl shadow-xl w-full max-w-sm overflow-hidden animate-scale-in">
-            <div className="px-6 py-4 border-b border-gray-100 bg-gray-50 flex justify-between items-center">
+          <div className="bg-white rounded-2xl shadow-xl w-full max-w-md max-h-[90vh] flex flex-col overflow-hidden animate-scale-in">
+            <div className="px-6 py-4 border-b border-gray-100 bg-gray-50 flex justify-between items-center shrink-0">
               <h3 className="font-bold text-gray-900">{editingId ? 'Editar Conta' : 'Nova Conta'}</h3>
               <button onClick={resetForm} className="text-gray-400 hover:text-gray-600 rounded-full p-1 transition-colors"><svg className="w-5 h-5" viewBox="0 0 20 20" fill="currentColor"><path fillRule="evenodd" d="M4.293 4.293a1 1 0 011.414 0L10 8.586l4.293-4.293a1 1 0 111.414 1.414L11.414 10l4.293 4.293a1 1 0 01-1.414 1.414L10 11.414l-4.293 4.293a1 1 0 01-1.414-1.414L8.586 10 4.293 5.707a1 1 0 010-1.414z" /></svg></button>
             </div>
-            <div className="p-6">
+            <div className="p-6 overflow-y-auto">
               <form onSubmit={handleSubmit} className="space-y-5">
                 <div><label className="block text-sm font-medium text-gray-700 mb-1">Nome da Conta</label><input required type="text" value={formData.name} onChange={e => setFormData({ ...formData, name: e.target.value })} className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none" placeholder="Ex: Nubank, Carteira..." /></div>
+                <div>
+                  <div className="flex items-center justify-between mb-1.5">
+                    <label className="block text-sm font-medium text-gray-700">Banco / Instituição</label>
+                    {!formData.icon && detectedBank && (
+                      <span className="text-[11px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">
+                        Detectado: {detectedBank.name}
+                      </span>
+                    )}
+                  </div>
+                  <input
+                    type="text"
+                    value={bankSearch}
+                    onChange={(e) => setBankSearch(e.target.value)}
+                    placeholder="Buscar banco (ex: Nubank, Itaú, Inter, C6...)"
+                    className="w-full px-3 py-2 mb-2 text-xs bg-gray-50 border border-gray-200 rounded-lg focus:bg-white focus:ring-2 focus:ring-blue-500 outline-none"
+                  />
+                  <div className="grid grid-cols-3 gap-2 max-h-40 overflow-y-auto p-1 border border-gray-100 rounded-xl bg-gray-50/50">
+                    <button
+                      type="button"
+                      onClick={() => setFormData({ ...formData, icon: undefined })}
+                      className={`flex items-center gap-2 p-2 rounded-lg border text-left transition-all ${
+                        !formData.icon
+                          ? 'bg-blue-50 border-blue-500 text-blue-700 ring-1 ring-blue-500'
+                          : 'bg-white border-gray-200 text-gray-600 hover:border-gray-300'
+                      }`}
+                    >
+                      <BankIcon account={{ name: formData.name, type: formData.type, color: formData.color }} size="sm" />
+                      <span className="text-[11px] font-semibold truncate">Automático</span>
+                    </button>
+                    {filteredBanks.map((bank) => {
+                      const isSelected = formData.icon === bank.id;
+                      return (
+                        <button
+                          key={bank.id}
+                          type="button"
+                          onClick={() => setFormData({ ...formData, icon: bank.id })}
+                          className={`flex items-center gap-2 p-2 rounded-lg border text-left transition-all ${
+                            isSelected
+                              ? 'bg-blue-50 border-blue-500 text-blue-700 ring-1 ring-blue-500'
+                              : 'bg-white border-gray-200 text-gray-700 hover:border-gray-300'
+                          }`}
+                        >
+                          <img src={bank.iconPath} alt={bank.name} className="w-6 h-6 object-contain rounded shrink-0 bg-white" />
+                          <span className="text-[11px] font-medium truncate">{bank.name}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
                 <div><label className="block text-sm font-medium text-gray-700 mb-1">Tipo de Conta</label><select value={formData.type} onChange={e => setFormData({ ...formData, type: e.target.value as BankAccountType })} className="w-full px-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none"><option value="CHECKING">Conta Corrente / Banco</option><option value="INVESTMENT">Investimento / Corretora</option><option value="CASH">Dinheiro / Carteira</option></select></div>
                 <div><label className="block text-sm font-medium text-gray-700 mb-1">Saldo Atual</label><div className="relative"><span className="absolute left-4 top-2.5 text-gray-500 font-medium">R$</span><NumericFormat required value={formData.balance === 0 ? '' : formData.balance} onValueChange={(values) => setFormData({ ...formData, balance: values.floatValue || 0 })} thousandSeparator="." decimalSeparator="," decimalScale={2} fixedDecimalScale allowNegative={true} className="w-full pl-10 pr-4 py-2.5 bg-gray-50 border border-gray-200 rounded-xl focus:ring-2 focus:ring-blue-500 outline-none" /></div></div>
                 <div><label className="block text-sm font-medium text-gray-700 mb-2">Identificação Visual</label><div className="grid grid-cols-4 gap-3">{colors.map((c) => (<button key={c.value} type="button" onClick={() => setFormData({ ...formData, color: c.value })} className={`relative w-full aspect-square rounded-xl flex items-center justify-center transition-all ${formData.color === c.value ? 'ring-2 ring-offset-2 ring-blue-500 scale-105' : 'hover:scale-105'}`}><div className={`w-full h-full rounded-xl bg-gradient-to-br ${c.gradient}`}></div>{formData.color === c.value && <svg className="absolute w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={3} d="M5 13l4 4L19 7" /></svg>}</button>))}</div></div>

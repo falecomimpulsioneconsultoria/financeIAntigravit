@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { NumericFormat } from 'react-number-format';
 import { Account, CreditCard, CreditCardBrand } from '../../types';
 import { getBestPurchaseDay, roundMoney } from '../../services/creditCardCalculator';
+import { CardBrandIcon } from '../ui/CardBrandIcon';
 
 export interface CreditCardColorOption {
   name: string;
@@ -265,9 +266,7 @@ export const CreditCardFormModal: React.FC<CreditCardFormModalProps> = ({
                       Inativo
                     </span>
                   )}
-                  <span className="px-2.5 py-1 rounded-lg bg-white/15 backdrop-blur-sm text-xs font-bold tracking-wider uppercase">
-                    {getBrandLabel(brand)}
-                  </span>
+                  <CardBrandIcon brand={brand} size="md" variant="badge" />
                 </div>
               </div>
 
@@ -341,21 +340,35 @@ export const CreditCardFormModal: React.FC<CreditCardFormModalProps> = ({
               />
             </div>
 
-            <div>
+            <div className="sm:col-span-2">
               <label className="block text-xs font-semibold text-gray-700 mb-1.5">
                 Bandeira *
               </label>
-              <select
-                value={brand}
-                onChange={(e) => setBrand(e.target.value as CreditCardBrand)}
-                className="w-full px-3.5 py-2.5 text-sm bg-gray-50 border border-gray-200 rounded-xl focus:bg-white focus:border-blue-500 focus:ring-2 focus:ring-blue-100 outline-none transition-all"
-              >
-                {BRAND_OPTIONS.map((opt) => (
-                  <option key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </option>
-                ))}
-              </select>
+              <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
+                {BRAND_OPTIONS.map((opt) => {
+                  const isSelected = brand === opt.value;
+                  return (
+                    <button
+                      key={opt.value}
+                      type="button"
+                      onClick={() => setBrand(opt.value)}
+                      className={`flex items-center gap-2.5 px-3 py-2 rounded-xl border text-left transition-all ${
+                        isSelected
+                          ? 'bg-blue-50 border-blue-500 text-blue-800 ring-1 ring-blue-500 shadow-sm'
+                          : 'bg-gray-50 border-gray-200 text-gray-700 hover:bg-white hover:border-gray-300'
+                      }`}
+                    >
+                      <CardBrandIcon
+                        brand={opt.value}
+                        size="sm"
+                        variant="badge"
+                        showLabelFallback={false}
+                      />
+                      <span className="text-xs font-semibold truncate">{opt.label}</span>
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
             <div>

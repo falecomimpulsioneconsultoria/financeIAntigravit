@@ -132,6 +132,7 @@ export interface Account {
   balance: number; // Current balance
   color: string;
   type: BankAccountType; // Novo campo
+  icon?: string;
 }
 
 export interface Category {

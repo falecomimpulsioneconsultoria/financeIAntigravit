@@ -314,7 +314,8 @@ export const dataService = {
     }
     return (data || []).map((acc: any) => ({
       ...acc,
-      type: acc.type || 'CHECKING'
+      type: acc.type || 'CHECKING',
+      icon: acc.icon ?? undefined,
     }));
   },
 
@@ -326,7 +327,8 @@ export const dataService = {
       balance: account.balance,
       initial_balance: account.balance,
       color: account.color,
-      type: account.type || 'CHECKING'
+      type: account.type || 'CHECKING',
+      icon: account.icon ?? null,
     };
 
     const { data, error } = await supabase
@@ -348,7 +350,8 @@ export const dataService = {
     const payload: any = {
       name: account.name,
       color: account.color,
-      type: account.type
+      type: account.type,
+      icon: account.icon ?? null,
     };
 
     const { error } = await supabase

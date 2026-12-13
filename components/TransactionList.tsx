@@ -12,6 +12,8 @@ import {
 } from "../types";
 import { MonthSelector } from "./ui/MonthSelector";
 import { Button } from "./ui/Button";
+import { BankIcon } from "./ui/BankIcon";
+import { CardBrandIcon } from "./ui/CardBrandIcon";
 import { exportTransactionsToPdf } from "../services/pdfExportService";
 
 interface TransactionListProps {
@@ -372,17 +374,25 @@ const TransactionRow: React.FC<{
         {visibleColumns.conta && (
         <td className="px-4 py-2 align-middle whitespace-nowrap">
           {account ? (
-            <span className="text-xs text-gray-500 uppercase">
-              {account.name}
+            <span
+              className="inline-flex items-center gap-1.5 text-xs text-gray-600 font-medium"
+              title={account.name}
+            >
+              <BankIcon account={account} size="xs" />
+              <span className="uppercase truncate max-w-[140px]">
+                {account.name}
+              </span>
             </span>
           ) : creditCard ? (
             <span
               className="inline-flex items-center gap-1.5 text-xs text-slate-600 font-medium"
               title={`Cartão de Crédito: ${creditCard.name}`}
             >
-              <span
-                className="w-2 h-2 rounded-full shrink-0"
-                style={{ backgroundColor: creditCard.color || "#475569" }}
+              <CardBrandIcon
+                brand={creditCard.brand}
+                size="xs"
+                variant="badge"
+                showLabelFallback={false}
               />
               <span className="truncate max-w-[140px]">
                 {creditCard.name}

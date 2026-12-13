@@ -31,6 +31,7 @@ import {
   getBrandLabel,
 } from './CreditCardFormModal';
 import { CreditCardInvoicePayModal } from './CreditCardInvoicePayModal';
+import { CardBrandIcon } from '../ui/CardBrandIcon';
 
 interface CreditCardManagerProps {
   creditCards: CreditCard[];
@@ -580,9 +581,7 @@ export const CreditCardManager: React.FC<CreditCardManagerProps> = ({
                             Inativo
                           </span>
                         )}
-                        <span className="px-2 py-0.5 rounded-lg bg-white/15 text-[11px] font-bold uppercase tracking-wider">
-                          {getBrandLabel(card.brand)}
-                        </span>
+                        <CardBrandIcon brand={card.brand} size="md" variant="badge" />
                       </div>
                     </div>
 
@@ -721,6 +720,7 @@ export const CreditCardManager: React.FC<CreditCardManagerProps> = ({
                     />
                     <div>
                       <div className="flex items-center gap-2 flex-wrap">
+                        <CardBrandIcon brand={selectedCard.brand} size="sm" variant="badge" />
                         <h2 className="text-lg font-bold text-gray-900">
                           Faturas · {selectedCard.name}
                         </h2>
@@ -971,10 +971,13 @@ export const CreditCardManager: React.FC<CreditCardManagerProps> = ({
                             ? splitsBySourceId.get(tx.id) || []
                             : [];
 
-                        const installmentLabel =
-                          tx.installmentCurrent && tx.installmentTotal
-                            ? `${tx.installmentCurrent}/${tx.installmentTotal}`
-                            : '1/1';
+                        const isFixedCardTx =
+                          tx.isRecurring && tx.recurringType === 'FIXED';
+                        const installmentLabel = isFixedCardTx
+                          ? 'Fixa / Assinatura'
+                          : tx.installmentCurrent && tx.installmentTotal
+                          ? `${tx.installmentCurrent}/${tx.installmentTotal}`
+                          : '1/1';
 
                         return (
                           <tr key={tx.id} className="hover:bg-gray-50/60 transition-colors">
@@ -994,7 +997,13 @@ export const CreditCardManager: React.FC<CreditCardManagerProps> = ({
                             </td>
 
                             <td className="py-3.5 px-4 text-center whitespace-nowrap">
-                              <span className="inline-flex px-2 py-0.5 rounded-md bg-gray-100 text-gray-700 text-xs font-semibold">
+                              <span
+                                className={`inline-flex px-2 py-0.5 rounded-md text-xs font-semibold ${
+                                  isFixedCardTx
+                                    ? 'bg-indigo-50 text-indigo-700 border border-indigo-200'
+                                    : 'bg-gray-100 text-gray-700'
+                                }`}
+                              >
                                 {installmentLabel}
                               </span>
                             </td>
