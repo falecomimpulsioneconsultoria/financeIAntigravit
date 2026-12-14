@@ -7,6 +7,9 @@ import {
   requireDestructiveConfirmation,
 } from '../utils.js';
 import { roundMoney } from '../loanCalculator.js';
+import { BANK_ICON_IDS } from '../types.js';
+
+const BANK_ICON_HELP = `ID opcional do ícone do banco brasileiro (${BANK_ICON_IDS.join(', ')}).`;
 
 export function registerAccountTools(
   server: McpServer,
@@ -40,6 +43,7 @@ export function registerAccountTools(
           initialBalance: roundMoney(Number(acc.initial_balance || 0)),
           color: acc.color,
           type: acc.type || 'CHECKING',
+          icon: acc.icon ?? null,
         }));
 
         const totalBalance = roundMoney(
@@ -70,9 +74,10 @@ export function registerAccountTools(
         .string()
         .default('#3b82f6')
         .describe('Cor hexadecimal da conta (ex: #3b82f6).'),
+      icon: z.string().nullable().optional().describe(BANK_ICON_HELP),
       userId: z.string().uuid().optional().describe('Opcional (apenas service_role).'),
     },
-    async ({ name, initialBalance, type, color, userId }) => {
+    async ({ name, initialBalance, type, color, icon, userId }) => {
       try {
         const ctx = await db.getContext(userId);
         const balance = roundMoney(initialBalance);
@@ -86,6 +91,7 @@ export function registerAccountTools(
               initial_balance: balance,
               color,
               type,
+              icon: icon ? icon.trim().toLowerCase() : null,
             },
           ])
           .select()
@@ -101,7 +107,7 @@ export function registerAccountTools(
 
   server.tool(
     'update_account',
-    'Atualiza nome, cor ou tipo de uma conta bancária existente. O saldo é recalculado automaticamente por gatilho do banco com base nos lançamentos.',
+    'Atualiza nome, cor, tipo ou ícone de banco de uma conta bancária existente. O saldo é recalculado automaticamente por gatilho do banco com base nos lançamentos.',
     {
       id: z.string().uuid().describe('ID da conta a atualizar.'),
       name: z.string().min(1).optional().describe('Novo nome da conta.'),
@@ -110,19 +116,21 @@ export function registerAccountTools(
         .enum(['CHECKING', 'INVESTMENT', 'CASH'])
         .optional()
         .describe('Novo tipo da conta.'),
+      icon: z.string().nullable().optional().describe(BANK_ICON_HELP),
       userId: z.string().uuid().optional().describe('Opcional (apenas service_role).'),
     },
-    async ({ id, name, color, type, userId }) => {
+    async ({ id, name, color, type, icon, userId }) => {
       try {
         const ctx = await db.getContext(userId);
         const updatePayload: Record<string, unknown> = {};
         if (name !== undefined) updatePayload.name = name.trim();
         if (color !== undefined) updatePayload.color = color;
         if (type !== undefined) updatePayload.type = type;
+        if (icon !== undefined) updatePayload.icon = icon ? icon.trim().toLowerCase() : null;
 
         if (Object.keys(updatePayload).length === 0) {
           return errorResponse(
-            'Informe ao menos um campo para atualizar (name, color ou type).',
+            'Informe ao menos um campo para atualizar (name, color, type ou icon).',
             'VALIDATION_ERROR',
           );
         }

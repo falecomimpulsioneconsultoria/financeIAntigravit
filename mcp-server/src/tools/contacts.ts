@@ -1,7 +1,10 @@
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import type { FinancesSupabaseManager, SupabaseContext } from '../supabase.js';
-import { CONTACT_LABELS } from '../types.js';
+import { CONTACT_LABELS, type Contact } from '../types.js';
+import { calculateContactBalances } from '../creditCardCalculator.js';
+import { getTodayISO, roundMoney } from '../loanCalculator.js';
+import { mapDbTransactionToDomain } from './transactions.js';
 import {
   errorResponse,
   okResponse,
@@ -76,6 +79,100 @@ function mapContact(c: any) {
     bankerId: c.banker_id ?? null,
     isActive: c.is_active ?? true,
     createdAt: c.created_at,
+  };
+}
+
+function mapContactDomain(c: any): Contact {
+  return {
+    id: c.id,
+    userId: c.user_id,
+    fantasyName: c.fantasy_name,
+    legalName: c.legal_name ?? undefined,
+    personType: c.person_type ?? 'FISICA',
+    cpfCnpj: c.cpf_cnpj ?? undefined,
+    email: c.email ?? undefined,
+    phone: c.phone ?? undefined,
+    whatsapp: c.whatsapp ?? undefined,
+    mobile: c.mobile ?? undefined,
+    labels: c.labels ?? [],
+    bankerId: c.banker_id ?? undefined,
+    isActive: c.is_active ?? true,
+    createdAt: c.created_at,
+  };
+}
+
+export async function buildContactBalancesReport(
+  ctx: SupabaseContext,
+  options?: {
+    contactId?: string;
+    onlyWithPending?: boolean;
+    includeItems?: boolean;
+    referenceDate?: string;
+  },
+) {
+  const refDate = options?.referenceDate || getTodayISO();
+  const [contactsRes, txRes] = await Promise.all([
+    (() => {
+      let q = ctx.client
+        .from('contacts')
+        .select('*')
+        .eq('user_id', ctx.userId)
+        .order('fantasy_name', { ascending: true });
+      if (options?.contactId) q = q.eq('id', options.contactId);
+      return q;
+    })(),
+    ctx.client
+      .from('transactions')
+      .select('*')
+      .eq('user_id', ctx.userId)
+      .not('contact_id', 'is', null),
+  ]);
+
+  if (contactsRes.error) throw new Error(contactsRes.error.message);
+  if (txRes.error) throw new Error(txRes.error.message);
+
+  const contacts = (contactsRes.data || []).map(mapContactDomain);
+  const transactions = (txRes.data || []).map(mapDbTransactionToDomain);
+  const balanceMap = calculateContactBalances(contacts, transactions, refDate);
+
+  const includeItems =
+    options?.includeItems ?? Boolean(options?.contactId);
+
+  let summaries = Array.from(balanceMap.values());
+  if (options?.onlyWithPending) {
+    summaries = summaries.filter(
+      (s) =>
+        s.totalPendingToReceive > 0.01 ||
+        s.totalPayablePending > 0.01 ||
+        s.pendingCount > 0,
+    );
+  }
+
+  const formatted = summaries.map((s) => {
+    if (includeItems) return s;
+    const { items: _omit, ...rest } = s;
+    return rest;
+  });
+
+  const totalToReceive = roundMoney(
+    formatted.reduce((acc, s) => acc + s.totalPendingToReceive, 0),
+  );
+  const totalToPay = roundMoney(
+    formatted.reduce((acc, s) => acc + s.totalPayablePending, 0),
+  );
+
+  return {
+    referenceDate: refDate,
+    count: formatted.length,
+    totals: {
+      totalPendingToReceive: totalToReceive,
+      totalPayablePending: totalToPay,
+      netBalance: roundMoney(totalToReceive - totalToPay),
+      overduePendingAmount: roundMoney(
+        formatted.reduce((acc, s) => acc + s.overduePendingAmount, 0),
+      ),
+    },
+    contacts: formatted,
   };
 }
 
@@ -318,6 +415,46 @@ export function registerContactTools(
 
         if (error) return errorResponse(error.message, 'SUPABASE_ERROR');
         return okResponse({ deletedId: id }, 'Contato excluído com sucesso.');
+      } catch (err) {
+        return errorResponse(err);
+      }
+    },
+  );
+
+  server.tool(
+    'get_contact_balances',
+    'Consulta o saldo financeiro por pessoa/contato: reembolsos pendentes de cartão de terceiros, outros valores a receber, contas a pagar, valores em atraso e saldo líquido.',
+    {
+      contactId: z
+        .string()
+        .uuid()
+        .optional()
+        .describe('ID de um contato específico (opcional).'),
+      onlyWithPending: z
+        .boolean()
+        .default(false)
+        .describe('Se true, lista apenas contatos com pendências a receber ou a pagar.'),
+      includeItems: z
+        .boolean()
+        .optional()
+        .describe('Se true, inclui os lançamentos detalhados de cada contato (padrão: true quando contactId informado, false na listagem geral).'),
+      referenceDate: z
+        .string()
+        .regex(/^\d{4}-\d{2}-\d{2}$/)
+        .optional()
+        .describe('Data de referência (YYYY-MM-DD). Padrão: hoje.'),
+      userId: z.string().uuid().optional().describe('Opcional (apenas service_role).'),
+    },
+    async ({ contactId, onlyWithPending, includeItems, referenceDate, userId }) => {
+      try {
+        const ctx = await db.getContext(userId);
+        const report = await buildContactBalancesReport(ctx, {
+          contactId,
+          onlyWithPending,
+          includeItems,
+          referenceDate,
+        });
+        return okResponse(report);
       } catch (err) {
         return errorResponse(err);
       }
