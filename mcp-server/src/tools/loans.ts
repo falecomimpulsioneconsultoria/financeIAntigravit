@@ -36,9 +36,12 @@ export async function fetchUserLoans(ctx: SupabaseContext): Promise<Loan[]> {
   if (loansRes.error) {
     throw new Error(loansRes.error.message);
   }
+  if (paymentsRes.error) {
+    throw new Error(paymentsRes.error.message);
+  }
 
   const paymentsByLoan = new Map<string, LoanPayment[]>();
-  if (!paymentsRes.error && paymentsRes.data) {
+  if (paymentsRes.data) {
     for (const p of paymentsRes.data as any[]) {
       const mapped: LoanPayment = {
         id: p.id,
@@ -245,7 +248,16 @@ export function registerLoanTools(
           .select()
           .single();
 
-        if (error) return errorResponse(error.message, 'SUPABASE_ERROR');
+        if (error) {
+          if (createdTransactionId) {
+            await ctx.client
+              .from('transactions')
+              .delete()
+              .eq('id', createdTransactionId)
+              .eq('user_id', ctx.userId);
+          }
+          return errorResponse(error.message, 'SUPABASE_ERROR');
+        }
         return okResponse(
           data,
           `Empréstimo para "${args.borrowerName.trim()}" criado com 1º vencimento em ${dueDate}.`,
@@ -409,28 +421,44 @@ export function registerLoanTools(
           transactionId = txId;
         }
 
-        const { error: payErr } = await ctx.client.from('loan_payments').insert([
-          {
-            loan_id: loan.id,
-            user_id: ctx.userId,
-            payment_type: sim.paymentType,
-            payment_date: sim.paymentDate,
-            total_paid: sim.totalPaid,
-            late_fee_paid: sim.lateFeePaid,
-            interest_paid: sim.interestPaid,
-            principal_amortized: sim.principalAmortized,
-            days_overdue: sim.daysOverdue,
-            principal_before: sim.principalBefore,
-            principal_after: sim.principalAfter,
-            previous_due_date: sim.previousDueDate,
-            new_due_date: sim.newDueDate,
-            account_id: args.accountId || null,
-            transaction_id: transactionId,
-            notes: args.notes?.trim() || null,
-          },
-        ]);
+        const { data: insertedPayment, error: payErr } = await ctx.client
+          .from('loan_payments')
+          .insert([
+            {
+              loan_id: loan.id,
+              user_id: ctx.userId,
+              payment_type: sim.paymentType,
+              payment_date: sim.paymentDate,
+              total_paid: sim.totalPaid,
+              late_fee_paid: sim.lateFeePaid,
+              interest_paid: sim.interestPaid,
+              principal_amortized: sim.principalAmortized,
+              days_overdue: sim.daysOverdue,
+              principal_before: sim.principalBefore,
+              principal_after: sim.principalAfter,
+              previous_due_date: sim.previousDueDate,
+              new_due_date: sim.newDueDate,
+              account_id: args.accountId || null,
+              transaction_id: transactionId,
+              notes: args.notes?.trim() || null,
+            },
+          ])
+          .select('id')
+          .single();
 
-        if (payErr) return errorResponse(payErr.message, 'SUPABASE_ERROR');
+        if (payErr || !insertedPayment) {
+          if (transactionId) {
+            await ctx.client
+              .from('transactions')
+              .delete()
+              .eq('id', transactionId)
+              .eq('user_id', ctx.userId);
+          }
+          return errorResponse(
+            payErr?.message || 'Erro ao registrar pagamento do empréstimo.',
+            'SUPABASE_ERROR',
+          );
+        }
 
         const { error: updErr } = await ctx.client
           .from('loans')
@@ -446,7 +474,21 @@ export function registerLoanTools(
           .eq('id', loan.id)
           .eq('user_id', ctx.userId);
 
-        if (updErr) return errorResponse(updErr.message, 'SUPABASE_ERROR');
+        if (updErr) {
+          await ctx.client
+            .from('loan_payments')
+            .delete()
+            .eq('id', insertedPayment.id)
+            .eq('user_id', ctx.userId);
+          if (transactionId) {
+            await ctx.client
+              .from('transactions')
+              .delete()
+              .eq('id', transactionId)
+              .eq('user_id', ctx.userId);
+          }
+          return errorResponse(updErr.message, 'SUPABASE_ERROR');
+        }
 
         return okResponse(
           { loanId: loan.id, transactionId, simulation: sim },
@@ -478,13 +520,17 @@ export function registerLoanTools(
 
       try {
         const ctx = await db.getContext(userId);
-        const { error } = await ctx.client
+        const { data: deletedRows, error } = await ctx.client
           .from('loans')
           .delete()
           .eq('id', loanId)
-          .eq('user_id', ctx.userId);
+          .eq('user_id', ctx.userId)
+          .select('id');
 
         if (error) return errorResponse(error.message, 'SUPABASE_ERROR');
+        if (!deletedRows || deletedRows.length === 0) {
+          return errorResponse('Empréstimo não encontrado.', 'NOT_FOUND');
+        }
         return okResponse({ deletedId: loanId }, 'Empréstimo excluído com sucesso.');
       } catch (err) {
         return errorResponse(err);

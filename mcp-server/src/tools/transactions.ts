@@ -1,9 +1,10 @@
 import crypto from 'node:crypto';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import type { FinancesSupabaseManager } from '../supabase.js';
+import type { FinancesSupabaseManager, SupabaseContext } from '../supabase.js';
 import { ASSET_PAYMENT_KINDS, type AssetPaymentKind, type CardPurchaseFormat, type Transaction } from '../types.js';
 import { getTodayISO, roundMoney } from '../loanCalculator.js';
+import { addMonthsPreserveDay } from '../assetCalculator.js';
 import { syncAssetPaidOffStatus } from './assets.js';
 import {
   errorResponse,
@@ -14,6 +15,47 @@ import {
 const assetPaymentKindEnum = z.enum(
   ASSET_PAYMENT_KINDS as unknown as [string, ...string[]],
 );
+
+export async function fetchAllUserTransactions(
+  ctx: SupabaseContext,
+  options?: {
+    startDate?: string;
+    endDate?: string;
+    onlyWithContact?: boolean;
+    onlyWithTags?: boolean;
+    select?: string;
+  },
+): Promise<any[]> {
+  const PAGE_SIZE = 1000;
+  const MAX_PAGES = 50;
+  const allRows: any[] = [];
+  const selectColumns = options?.select || '*';
+
+  for (let page = 0; page < MAX_PAGES; page++) {
+    const from = page * PAGE_SIZE;
+    const to = from + PAGE_SIZE - 1;
+    let q = ctx.client
+      .from('transactions')
+      .select(selectColumns)
+      .eq('user_id', ctx.userId)
+      .order('id', { ascending: true })
+      .range(from, to);
+
+    if (options?.startDate) q = q.gte('date', options.startDate);
+    if (options?.endDate) q = q.lte('date', options.endDate);
+    if (options?.onlyWithContact) q = q.not('contact_id', 'is', null);
+    if (options?.onlyWithTags) q = q.not('tags', 'is', null);
+
+    const { data, error } = await q;
+    if (error) throw new Error(error.message);
+    if (!data || data.length === 0) break;
+
+    allRows.push(...data);
+    if (data.length < PAGE_SIZE) break;
+  }
+
+  return allRows;
+}
 
 export function mapTransaction(t: any) {
   return {
@@ -355,9 +397,7 @@ export function registerTransactionTools(
           const rows = [];
 
           for (let i = 0; i < count; i++) {
-            const dt = new Date(`${args.date}T12:00:00Z`);
-            dt.setUTCMonth(dt.getUTCMonth() + i);
-            const dateStr = dt.toISOString().split('T')[0];
+            const dateStr = addMonthsPreserveDay(args.date, i);
 
             rows.push({
               ...basePayload,
@@ -385,9 +425,7 @@ export function registerTransactionTools(
           const groupId = crypto.randomUUID();
           const rows = [];
           for (let i = 0; i < 12; i++) {
-            const dt = new Date(`${args.date}T12:00:00Z`);
-            dt.setUTCMonth(dt.getUTCMonth() + i);
-            const dateStr = dt.toISOString().split('T')[0];
+            const dateStr = addMonthsPreserveDay(args.date, i);
 
             rows.push({
               ...basePayload,
@@ -472,12 +510,14 @@ export function registerTransactionTools(
           return errorResponse('Informe ao menos um campo para atualizar.', 'VALIDATION_ERROR');
         }
 
-        const { data: prevRow } = await ctx.client
+        const { data: prevRow, error: prevErr } = await ctx.client
           .from('transactions')
           .select('asset_id')
           .eq('id', args.id)
           .eq('user_id', ctx.userId)
           .maybeSingle();
+
+        if (prevErr) return errorResponse(prevErr.message, 'SUPABASE_ERROR');
 
         const { data, error } = await ctx.client
           .from('transactions')
@@ -565,19 +605,25 @@ export function registerTransactionTools(
 
       try {
         const ctx = await db.getContext(userId);
-        const { data: affectedRows } = await ctx.client
+        const { data: affectedRows, error: fetchErr } = await ctx.client
           .from('transactions')
           .select('asset_id')
           .in('id', ids)
           .eq('user_id', ctx.userId);
 
-        const { error } = await ctx.client
+        if (fetchErr) return errorResponse(fetchErr.message, 'SUPABASE_ERROR');
+
+        const { data: deletedRows, error } = await ctx.client
           .from('transactions')
           .delete()
           .in('id', ids)
-          .eq('user_id', ctx.userId);
+          .eq('user_id', ctx.userId)
+          .select('id');
 
         if (error) return errorResponse(error.message, 'SUPABASE_ERROR');
+        if (!deletedRows || deletedRows.length === 0) {
+          return errorResponse('Nenhum lançamento encontrado para exclusão.', 'NOT_FOUND');
+        }
 
         const assetIds = new Set<string>(
           (affectedRows || [])
@@ -588,9 +634,10 @@ export function registerTransactionTools(
           await syncAssetPaidOffStatus(ctx, aId);
         }
 
+        const deletedIds = deletedRows.map((r: any) => r.id);
         return okResponse(
-          { deletedIds: ids, count: ids.length },
-          `${ids.length} lançamento(s) excluído(s) com sucesso.`,
+          { deletedIds, count: deletedIds.length },
+          `${deletedIds.length} lançamento(s) excluído(s) com sucesso.`,
         );
       } catch (err) {
         return errorResponse(err);
@@ -624,16 +671,13 @@ export function registerTransactionTools(
         const ctx = await db.getContext(userId);
 
         if (action === 'list') {
-          const { data, error } = await ctx.client
-            .from('transactions')
-            .select('tags')
-            .eq('user_id', ctx.userId)
-            .not('tags', 'is', null);
-
-          if (error) return errorResponse(error.message, 'SUPABASE_ERROR');
+          const data = await fetchAllUserTransactions(ctx, {
+            select: 'id, tags',
+            onlyWithTags: true,
+          });
 
           const counts = new Map<string, number>();
-          for (const row of data || []) {
+          for (const row of data) {
             for (const tag of (row as any).tags || []) {
               counts.set(tag, (counts.get(tag) || 0) + 1);
             }
@@ -671,11 +715,12 @@ export function registerTransactionTools(
                 ),
               ),
             );
-            await ctx.client
+            const { error: updErr } = await ctx.client
               .from('transactions')
               .update({ tags: mapped })
               .eq('id', (t as any).id)
               .eq('user_id', ctx.userId);
+            if (updErr) return errorResponse(updErr.message, 'SUPABASE_ERROR');
             updated++;
           }
           return okResponse(
@@ -704,11 +749,12 @@ export function registerTransactionTools(
           const filtered = tagsList.filter(
             (tg) => tg.toLowerCase() !== oldTag.toLowerCase(),
           );
-          await ctx.client
+          const { error: updErr } = await ctx.client
             .from('transactions')
             .update({ tags: filtered })
             .eq('id', (t as any).id)
             .eq('user_id', ctx.userId);
+          if (updErr) return errorResponse(updErr.message, 'SUPABASE_ERROR');
           updated++;
         }
         return okResponse(
@@ -771,13 +817,17 @@ export function registerTransactionTools(
 
         if (!id) return errorResponse('Informe id para excluir.', 'VALIDATION_ERROR');
 
-        const { error } = await ctx.client
+        const { data: deletedRows, error } = await ctx.client
           .from('description_suggestions')
           .delete()
           .eq('id', id)
-          .eq('user_id', ctx.userId);
+          .eq('user_id', ctx.userId)
+          .select('id');
 
         if (error) return errorResponse(error.message, 'SUPABASE_ERROR');
+        if (!deletedRows || deletedRows.length === 0) {
+          return errorResponse('Sugestão não encontrada.', 'NOT_FOUND');
+        }
         return okResponse({ deletedId: id }, 'Sugestão excluída com sucesso.');
       } catch (err) {
         return errorResponse(err);

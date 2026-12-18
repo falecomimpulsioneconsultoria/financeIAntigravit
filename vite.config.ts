@@ -1,6 +1,6 @@
 import path from 'path';
 import fs from 'fs';
-import { defineConfig, loadEnv } from 'vite';
+import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
 function resolveAppVersion(): string {
@@ -12,8 +12,7 @@ function resolveAppVersion(): string {
   }
 }
 
-export default defineConfig(({ mode }) => {
-  const env = loadEnv(mode, '.', '');
+export default defineConfig(() => {
   const appVersion = resolveAppVersion();
   return {
     server: {
@@ -22,8 +21,6 @@ export default defineConfig(({ mode }) => {
     },
     plugins: [react()],
     define: {
-      'process.env.API_KEY': JSON.stringify(env.GEMINI_API_KEY),
-      'process.env.GEMINI_API_KEY': JSON.stringify(env.GEMINI_API_KEY),
       __APP_VERSION__: JSON.stringify(appVersion),
     },
     build: {
@@ -32,7 +29,7 @@ export default defineConfig(({ mode }) => {
           manualChunks: {
             'vendor-react': ['react', 'react-dom'],
             'vendor-ui': ['recharts'],
-            'vendor-utils': ['@supabase/supabase-js', '@google/genai']
+            'vendor-utils': ['@supabase/supabase-js']
           }
         }
       },

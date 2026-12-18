@@ -43,7 +43,7 @@ export const Settings: React.FC<SettingsProps> = ({
     const [errorMsg, setErrorMsg] = useState('');
 
     // Profile State
-    const [name, setName] = useState(user.name.split(' (Acesso:')[0]);
+    const [name, setName] = useState((user.name || '').split(' (Acesso:')[0]);
     const [photoUrl, setPhotoUrl] = useState(user.photoUrl || '');
     const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -70,7 +70,7 @@ export const Settings: React.FC<SettingsProps> = ({
     const [deleteCategories, setDeleteCategories] = useState(false);
     const [resetError, setResetError] = useState('');
 
-    const isSubUserSession = user.name.includes('(Acesso:');
+    const isSubUserSession = Boolean(user.ownerId) || (user.name || '').includes('(Acesso:');
     const canManageUsers = !isSubUserSession;
     const canChangeSecurity = !isSubUserSession;
     const canViewPreferences = user.activePermissions?.viewSettings;
@@ -367,7 +367,7 @@ export const Settings: React.FC<SettingsProps> = ({
                                 {subUsers.map(u => (
                                     <div key={u.id} className="flex flex-col sm:flex-row sm:items-center justify-between p-4 bg-white border rounded-xl shadow-sm gap-4">
                                         <div className="flex items-center gap-4">
-                                            <div className="w-10 h-10 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center font-bold shrink-0 uppercase">{u.name.charAt(0)}</div>
+                                            <div className="w-10 h-10 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center font-bold shrink-0 uppercase">{(u.name || u.email || '?').charAt(0)}</div>
                                             <div>
                                                 <p className="font-bold text-gray-900">{u.name}</p>
                                                 <p className="text-xs text-gray-400">{u.email}</p>

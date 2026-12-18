@@ -1,6 +1,6 @@
 ﻿
-import React, { useState, useRef } from 'react';
-import { User, SubUser, UserPermissions } from '../types';
+import React, { useState, useRef, useEffect } from 'react';
+import { User, UserPermissions } from '../types';
 import { Button } from './ui/Button';
 import { authService } from '../services/authService';
 
@@ -28,8 +28,8 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ user, onClose, onUpd
   const [errorMsg, setErrorMsg] = useState('');
 
   // Profile State
-  const [name, setName] = useState(user.name);
-  const [email] = useState(user.email); // Email is read-only usually
+  const [name, setName] = useState(user.name || '');
+  const [email] = useState(user.email || ''); // Email is read-only usually
   const [photoUrl, setPhotoUrl] = useState(user.photoUrl || '');
   const fileInputRef = useRef<HTMLInputElement>(null);
 
@@ -38,12 +38,32 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ user, onClose, onUpd
   const [newPass, setNewPass] = useState('');
   const [confirmPass, setConfirmPass] = useState('');
 
-  // Sub-users State
-  const [subUsers, setSubUsers] = useState<SubUser[]>(user.subUsers || []);
+  // Team Members State (gerenciados exclusivamente via Supabase Auth / RPC, sem senhas em texto claro)
+  const [teamMembers, setTeamMembers] = useState<User[]>([]);
+  const [loadingMembers, setLoadingMembers] = useState(false);
   const [newSubUserName, setNewSubUserName] = useState('');
   const [newSubUserEmail, setNewSubUserEmail] = useState('');
   const [newSubUserPassword, setNewSubUserPassword] = useState('');
   const [newPermissions, setNewPermissions] = useState<UserPermissions>(DEFAULT_PERMISSIONS);
+
+  const loadTeamMembers = async () => {
+    if (user.ownerId) return;
+    setLoadingMembers(true);
+    try {
+      const members = await authService.getTeamMembers(user.id);
+      setTeamMembers(members);
+    } catch {
+      setErrorMsg('Não foi possível carregar os membros da equipe.');
+    } finally {
+      setLoadingMembers(false);
+    }
+  };
+
+  useEffect(() => {
+    if (activeTab === 'USERS' && !user.ownerId) {
+      loadTeamMembers();
+    }
+  }, [activeTab, user.id, user.ownerId]);
 
   // --- HANDLERS ---
 
@@ -114,34 +134,48 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ user, onClose, onUpd
         setErrorMsg("Email e senha são obrigatórios para usuários adicionais.");
         return;
     }
-    
-    const newUser: SubUser = {
-        id: crypto.randomUUID(),
-        name: newSubUserName,
-        email: newSubUserEmail,
-        password: newSubUserPassword,
-        role: 'VIEWER',
-        permissions: newPermissions
-    };
+    if (newSubUserPassword.length < 6) {
+        setErrorMsg("A senha do usuário adicional deve ter no mínimo 6 caracteres.");
+        return;
+    }
 
-    const updatedList = [...subUsers, newUser];
-    setSubUsers(updatedList);
-    setNewSubUserName('');
-    setNewSubUserEmail('');
-    setNewSubUserPassword('');
-    setNewPermissions(DEFAULT_PERMISSIONS);
+    setIsLoading(true);
+    setSuccessMsg('');
     setErrorMsg('');
-
-    // Persist immediately
-    await authService.updateUser(user.id, { subUsers: updatedList });
-    onUpdate({ ...user, subUsers: updatedList });
+    try {
+      await authService.createTeamMember(
+        newSubUserName.trim(),
+        newSubUserEmail.trim(),
+        newSubUserPassword,
+        user.id,
+        newPermissions
+      );
+      setNewSubUserName('');
+      setNewSubUserEmail('');
+      setNewSubUserPassword('');
+      setNewPermissions(DEFAULT_PERMISSIONS);
+      setSuccessMsg('Membro da equipe criado com sucesso!');
+      await loadTeamMembers();
+    } catch (error: any) {
+      setErrorMsg(error?.message || 'Erro ao adicionar usuário da equipe.');
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const handleRemoveSubUser = async (id: string) => {
-      const updatedList = subUsers.filter(u => u.id !== id);
-      setSubUsers(updatedList);
-      await authService.updateUser(user.id, { subUsers: updatedList });
-      onUpdate({ ...user, subUsers: updatedList });
+    setIsLoading(true);
+    setSuccessMsg('');
+    setErrorMsg('');
+    try {
+      await authService.deleteTeamMember(id);
+      setTeamMembers(prev => prev.filter(u => u.id !== id));
+      setSuccessMsg('Membro removido com sucesso.');
+    } catch (error: any) {
+      setErrorMsg(error?.message || 'Erro ao remover usuário da equipe.');
+    } finally {
+      setIsLoading(false);
+    }
   };
 
   const toggleNewPermission = (key: keyof UserPermissions) => {
@@ -180,13 +214,15 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ user, onClose, onUpd
                     <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 15v2m-6 4h12a2 2 0 002-2v-6a2 2 0 00-2-2H6a2 2 0 00-2 2v6a2 2 0 002 2zm10-10V7a4 4 0 00-8 0v4h8z" /></svg>
                     Segurança
                 </button>
-                <button 
-                    onClick={() => { setActiveTab('USERS'); setSuccessMsg(''); setErrorMsg(''); }}
-                    className={`flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all whitespace-nowrap ${activeTab === 'USERS' ? 'bg-white text-blue-600 shadow-sm ring-1 ring-blue-100' : 'text-gray-600 hover:bg-white/50'}`}
-                >
-                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" /></svg>
-                    Usuários
-                </button>
+                {!user.ownerId && (
+                  <button 
+                      onClick={() => { setActiveTab('USERS'); setSuccessMsg(''); setErrorMsg(''); }}
+                      className={`flex items-center gap-3 px-4 py-3 rounded-xl text-sm font-medium transition-all whitespace-nowrap ${activeTab === 'USERS' ? 'bg-white text-blue-600 shadow-sm ring-1 ring-blue-100' : 'text-gray-600 hover:bg-white/50'}`}
+                  >
+                      <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z" /></svg>
+                      Usuários
+                  </button>
+                )}
             </div>
 
             {/* Content Area */}
@@ -214,7 +250,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ user, onClose, onUpd
                                     {photoUrl ? (
                                         <img src={photoUrl} alt="Avatar" className="w-full h-full object-cover" />
                                     ) : (
-                                        <span className="text-3xl font-bold text-gray-300">{name.charAt(0).toUpperCase()}</span>
+                                        <span className="text-3xl font-bold text-gray-300">{(name || user.email || '?').charAt(0).toUpperCase()}</span>
                                     )}
                                 </div>
                                 <button 
@@ -302,7 +338,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ user, onClose, onUpd
                 )}
 
                 {/* --- TAB: USERS --- */}
-                {activeTab === 'USERS' && (
+                {activeTab === 'USERS' && !user.ownerId && (
                     <div className="space-y-6">
                         <div className="bg-blue-50 p-4 rounded-xl border border-blue-100">
                             <h4 className="font-bold text-blue-900 mb-1">Membros da Família / Equipe</h4>
@@ -310,13 +346,16 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ user, onClose, onUpd
                         </div>
 
                         <div className="space-y-3">
-                            {subUsers.length === 0 && <p className="text-center text-gray-400 py-4 text-sm">Nenhum usuário adicional.</p>}
-                            {subUsers.map(u => (
+                            {loadingMembers && <p className="text-center text-gray-400 py-4 text-sm">Carregando membros...</p>}
+                            {!loadingMembers && teamMembers.length === 0 && <p className="text-center text-gray-400 py-4 text-sm">Nenhum usuário adicional.</p>}
+                            {teamMembers.map(u => {
+                                const perms = u.activePermissions || DEFAULT_PERMISSIONS;
+                                return (
                                 <div key={u.id} className="flex flex-col p-3 bg-white border border-gray-100 rounded-lg shadow-sm">
                                     <div className="flex items-center justify-between">
                                         <div className="flex items-center gap-3">
                                             <div className="w-8 h-8 rounded-full bg-indigo-100 text-indigo-600 flex items-center justify-center font-bold text-xs">
-                                                {u.name.charAt(0).toUpperCase()}
+                                                {(u.name || '?').charAt(0).toUpperCase()}
                                             </div>
                                             <div>
                                                 <p className="font-medium text-gray-800 text-sm">{u.name}</p>
@@ -325,6 +364,7 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ user, onClose, onUpd
                                         </div>
                                         <button 
                                             onClick={() => handleRemoveSubUser(u.id)}
+                                            disabled={isLoading}
                                             className="text-red-400 hover:text-red-600 p-2 hover:bg-red-50 rounded-lg transition-colors"
                                             title="Remover"
                                         >
@@ -332,13 +372,14 @@ export const ProfileModal: React.FC<ProfileModalProps> = ({ user, onClose, onUpd
                                         </button>
                                     </div>
                                     <div className="mt-2 flex flex-wrap gap-1">
-                                        {u.permissions?.manageTransactions && <span className="text-[10px] bg-green-50 text-green-700 px-2 py-0.5 rounded-full border border-green-100">Lançamentos</span>}
-                                        {u.permissions?.manageAccounts && <span className="text-[10px] bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full border border-blue-100">Contas</span>}
-                                        {u.permissions?.viewReports && <span className="text-[10px] bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full border border-emerald-100">Relatórios</span>}
-                                        {!u.permissions?.manageTransactions && !u.permissions?.manageAccounts && <span className="text-[10px] bg-gray-100 text-gray-500 px-2 py-0.5 rounded-full">Visualizador</span>}
+                                        {perms.manageTransactions && <span className="text-[10px] bg-green-50 text-green-700 px-2 py-0.5 rounded-full border border-green-100">Lançamentos</span>}
+                                        {perms.manageAccounts && <span className="text-[10px] bg-blue-50 text-blue-700 px-2 py-0.5 rounded-full border border-blue-100">Contas</span>}
+                                        {perms.viewReports && <span className="text-[10px] bg-emerald-50 text-emerald-700 px-2 py-0.5 rounded-full border border-emerald-100">Relatórios</span>}
+                                        {!perms.manageTransactions && !perms.manageAccounts && <span className="text-[10px] bg-gray-100 text-gray-500 px-2 py-0.5 rounded-full">Visualizador</span>}
                                     </div>
                                 </div>
-                            ))}
+                                );
+                            })}
                         </div>
 
                         <div className="pt-4 border-t border-gray-100">

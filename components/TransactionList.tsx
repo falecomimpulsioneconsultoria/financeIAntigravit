@@ -15,6 +15,11 @@ import { Button } from "./ui/Button";
 import { BankIcon } from "./ui/BankIcon";
 import { CardBrandIcon } from "./ui/CardBrandIcon";
 import { exportTransactionsToPdf } from "../services/pdfExportService";
+import {
+  getLocalTodayISO,
+  getMonthRangeISO,
+  normalizeISODate,
+} from "../services/dateUtils";
 
 interface TransactionListProps {
   transactions: Transaction[];
@@ -90,9 +95,10 @@ const TransactionRow: React.FC<{
   const contact = contacts.find((c) => c.id === tx.contactId);
   const catCode = category ? categoryCodeMap.get(category.id) : "";
 
-  const dateObj = new Date(
-    (isChild && tx.paymentDate ? tx.paymentDate : tx.date) + "T00:00:00"
+  const rawDate = normalizeISODate(
+    isChild && tx.paymentDate ? tx.paymentDate : tx.date
   );
+  const dateObj = new Date((rawDate || getLocalTodayISO()) + "T00:00:00");
   const formattedDate = dateObj.toLocaleDateString("pt-BR", {
     day: "2-digit",
     month: "2-digit",
@@ -112,7 +118,7 @@ const TransactionRow: React.FC<{
 
   const isOverdue =
     !isFullyPaid &&
-    tx.date < new Date().toISOString().split("T")[0] &&
+    normalizeISODate(tx.date) < getLocalTodayISO() &&
     !isChild;
   const isPartial = !isFullyPaid && totalRealized > 0 && !isChild;
 
@@ -699,16 +705,12 @@ export const TransactionList: React.FC<TransactionListProps> = ({
   const [startDate, setStartDate] = useState(() => {
     if (initialDateRange) return initialDateRange.start;
     const d = new Date();
-    return new Date(d.getFullYear(), d.getMonth(), 1)
-      .toISOString()
-      .split("T")[0];
+    return getMonthRangeISO(d.getFullYear(), d.getMonth()).start;
   });
   const [endDate, setEndDate] = useState(() => {
     if (initialDateRange) return initialDateRange.end;
     const d = new Date();
-    return new Date(d.getFullYear(), d.getMonth() + 1, 0)
-      .toISOString()
-      .split("T")[0];
+    return getMonthRangeISO(d.getFullYear(), d.getMonth()).end;
   });
 
   // Update effect in case props change while mounted or re-mounted
@@ -721,14 +723,14 @@ export const TransactionList: React.FC<TransactionListProps> = ({
 
   // Scroll effect
   useEffect(() => {
-      if (initialHighlightedId) {
-          setTimeout(() => {
-              const el = document.getElementById(`tx-${initialHighlightedId}`);
-              if (el) {
-                  el.scrollIntoView({ behavior: 'smooth', block: 'center' });
-              }
-          }, 800);
-      }
+      if (!initialHighlightedId) return;
+      const timer = window.setTimeout(() => {
+          const el = document.getElementById(`tx-${initialHighlightedId}`);
+          if (el) {
+              el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          }
+      }, 800);
+      return () => window.clearTimeout(timer);
   }, [initialHighlightedId, startDate]);
 
   const [filterType, setFilterType] = useState<
@@ -790,12 +792,10 @@ export const TransactionList: React.FC<TransactionListProps> = ({
   }, []);
 
   const handleMonthChange = (newDate: Date) => {
-    const start = new Date(newDate.getFullYear(), newDate.getMonth(), 1)
-      .toISOString()
-      .split("T")[0];
-    const end = new Date(newDate.getFullYear(), newDate.getMonth() + 1, 0)
-      .toISOString()
-      .split("T")[0];
+    const { start, end } = getMonthRangeISO(
+      newDate.getFullYear(),
+      newDate.getMonth()
+    );
     setStartDate(start);
     setEndDate(end);
   };
@@ -842,9 +842,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
   const tagRef = useRef<HTMLDivElement>(null);
 
   const [settleAmount, setSettleAmount] = useState("");
-  const [settleDate, setSettleDate] = useState(
-    new Date().toISOString().split("T")[0]
-  );
+  const [settleDate, setSettleDate] = useState(() => getLocalTodayISO());
   const [settleDescription, setSettleDescription] = useState("");
   const [settleAccountId, setSettleAccountId] = useState("");
   const [settlePaymentMethodId, setSettlePaymentMethodId] = useState("");
@@ -1086,9 +1084,9 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                     handleMonthChange(new Date(startDate + "T00:00:00"));
                   } else {
                     const current = new Date(startDate + "T00:00:00");
-                    handleMonthChange(
-                      new Date(current.setMonth(current.getMonth() - 1))
-                    );
+                    current.setDate(1);
+                    current.setMonth(current.getMonth() - 1);
+                    handleMonthChange(current);
                   }
                 }}
                 className="px-2 h-full hover:bg-gray-50 text-gray-400 hover:text-blue-600 rounded-l-lg transition-all"
@@ -1124,9 +1122,9 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                     handleMonthChange(new Date(startDate + "T00:00:00"));
                   } else {
                     const current = new Date(startDate + "T00:00:00");
-                    handleMonthChange(
-                      new Date(current.setMonth(current.getMonth() + 1))
-                    );
+                    current.setDate(1);
+                    current.setMonth(current.getMonth() + 1);
+                    handleMonthChange(current);
                   }
                 }}
                 className="px-2 h-full hover:bg-gray-50 text-gray-400 hover:text-blue-600 rounded-r-lg transition-all"
@@ -1981,7 +1979,7 @@ export const TransactionList: React.FC<TransactionListProps> = ({
                         setTransactionToSettle(t);
                         setSettleAmount(b.toFixed(2));
                         setSettleDescription(`Baixa: ${t.description}`);
-                        setSettleDate(new Date().toISOString().split("T")[0]);
+                        setSettleDate(getLocalTodayISO());
                         setSettleAccountId(t.accountId || accounts[0]?.id || "");
                         setSettlePaymentMethodId(t.paymentMethodId || "");
                         setSettleTags(t.tags || []);

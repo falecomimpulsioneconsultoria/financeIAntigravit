@@ -55,6 +55,31 @@ async function getAccessToken(): Promise<string> {
   return token;
 }
 
+async function parseJsonResponse<T>(
+  res: Response,
+  fallbackError: string,
+): Promise<T> {
+  const rawText = await res.text();
+  let parsed: any = null;
+  if (rawText) {
+    try {
+      parsed = JSON.parse(rawText);
+    } catch {
+      parsed = null;
+    }
+  }
+
+  if (!res.ok) {
+    throw new Error(parsed?.error || `${fallbackError} (HTTP ${res.status})`);
+  }
+
+  if (parsed === null) {
+    throw new Error('Resposta inválida do servidor.');
+  }
+
+  return parsed as T;
+}
+
 export const messagingChannelService = {
   async listChannels(userId: string): Promise<MessagingChannel[]> {
     const { data, error } = await supabase
@@ -134,12 +159,10 @@ export const messagingChannelService = {
       },
     });
 
-    const json = await res.json();
-    if (!res.ok) {
-      throw new Error(json?.error || 'Não foi possível carregar configurações de IA.');
-    }
-
-    return json as ChannelAiSettings;
+    return parseJsonResponse<ChannelAiSettings>(
+      res,
+      'Não foi possível carregar configurações de IA.',
+    );
   },
 
   async saveAiSettings(payload: {
@@ -157,11 +180,9 @@ export const messagingChannelService = {
       body: JSON.stringify(payload),
     });
 
-    const json = await res.json();
-    if (!res.ok) {
-      throw new Error(json?.error || 'Não foi possível salvar configurações de IA.');
-    }
-
-    return json as ChannelAiSettings;
+    return parseJsonResponse<ChannelAiSettings>(
+      res,
+      'Não foi possível salvar configurações de IA.',
+    );
   },
 };

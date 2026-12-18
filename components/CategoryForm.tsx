@@ -81,7 +81,7 @@ export const CategoryForm: React.FC<CategoryFormProps> = ({ categories, initialD
     { name: 'Esmeralda', value: 'emerald', class: 'bg-emerald-500' },
     { name: 'Azul', value: 'blue', class: 'bg-blue-500' },
     { name: 'Indigo', value: 'indigo', class: 'bg-indigo-500' },
-    { name: 'Roxo', value: 'emerald', class: 'bg-emerald-500' },
+    { name: 'Roxo', value: 'purple', class: 'bg-purple-500' },
     { name: 'Rosa', value: 'pink', class: 'bg-pink-500' },
   ];
 

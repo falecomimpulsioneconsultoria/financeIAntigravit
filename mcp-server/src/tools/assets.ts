@@ -24,7 +24,7 @@ import {
   calculatePortfolioSummary,
 } from '../assetCalculator.js';
 import { getTodayISO, roundMoney } from '../loanCalculator.js';
-import { mapDbTransactionToDomain } from './transactions.js';
+import { fetchAllUserTransactions, mapDbTransactionToDomain } from './transactions.js';
 import {
   errorResponse,
   okResponse,
@@ -131,9 +131,12 @@ export async function fetchUserAssets(ctx: SupabaseContext): Promise<Asset[]> {
   if (assetsRes.error) {
     throw new Error(assetsRes.error.message);
   }
+  if (valuationsRes.error) {
+    throw new Error(valuationsRes.error.message);
+  }
 
   const valuationsByAsset = new Map<string, AssetValuation[]>();
-  if (!valuationsRes.error && valuationsRes.data) {
+  if (valuationsRes.data) {
     for (const v of valuationsRes.data as any[]) {
       const mapped: AssetValuation = {
         id: v.id,
@@ -166,16 +169,19 @@ export async function syncAssetPaidOffStatus(
     .eq('asset_id', assetId)
     .is('parent_id', null);
 
-  if (rootErr || !rootRows || rootRows.length === 0) {
+  if (rootErr) throw new Error(rootErr.message);
+  if (!rootRows || rootRows.length === 0) {
     return null;
   }
 
   const rootIds = rootRows.map((r: any) => r.id);
-  const { data: childRows } = await ctx.client
+  const { data: childRows, error: childErr } = await ctx.client
     .from('transactions')
     .select('parent_id, amount, status')
     .eq('user_id', ctx.userId)
     .in('parent_id', rootIds);
+
+  if (childErr) throw new Error(childErr.message);
 
   const childrenByParent = new Map<string, any[]>();
   for (const c of childRows || []) {
@@ -202,7 +208,7 @@ export async function syncAssetPaidOffStatus(
   }
 
   const isPaidOff = totalRemaining <= 0.01;
-  await ctx.client
+  const { error: updErr } = await ctx.client
     .from('assets')
     .update({
       is_paid_off: isPaidOff,
@@ -210,6 +216,8 @@ export async function syncAssetPaidOffStatus(
     })
     .eq('id', assetId)
     .eq('user_id', ctx.userId);
+
+  if (updErr) throw new Error(updErr.message);
 
   return isPaidOff;
 }
@@ -340,13 +348,12 @@ export function registerAssetTools(
         const ctx = await db.getContext(userId);
         const refDate = referenceDate || getTodayISO();
 
-        const [allAssets, txRes] = await Promise.all([
+        const [allAssets, rawTransactions] = await Promise.all([
           fetchUserAssets(ctx),
-          ctx.client.from('transactions').select('*').eq('user_id', ctx.userId),
+          fetchAllUserTransactions(ctx),
         ]);
 
-        if (txRes.error) return errorResponse(txRes.error.message, 'SUPABASE_ERROR');
-        const transactions = (txRes.data || []).map(mapDbTransactionToDomain);
+        const transactions = rawTransactions.map(mapDbTransactionToDomain);
 
         let filtered = allAssets;
         if (status !== 'ALL') {
@@ -425,19 +432,18 @@ export function registerAssetTools(
         const ctx = await db.getContext(userId);
         const refDate = referenceDate || getTodayISO();
 
-        const [assets, txRes, accRes] = await Promise.all([
+        const [assets, rawTransactions, accRes] = await Promise.all([
           fetchUserAssets(ctx),
-          ctx.client.from('transactions').select('*').eq('user_id', ctx.userId),
+          fetchAllUserTransactions(ctx),
           ctx.client
             .from('accounts')
             .select('id, name, balance, color, type, icon')
             .eq('user_id', ctx.userId),
         ]);
 
-        if (txRes.error) return errorResponse(txRes.error.message, 'SUPABASE_ERROR');
         if (accRes.error) return errorResponse(accRes.error.message, 'SUPABASE_ERROR');
 
-        const transactions = (txRes.data || []).map(mapDbTransactionToDomain);
+        const transactions = rawTransactions.map(mapDbTransactionToDomain);
         const accounts: Account[] = (accRes.data || []).map((a: any) => ({
           id: a.id,
           name: a.name,
@@ -799,7 +805,14 @@ export function registerAssetTools(
           .eq('id', assetId)
           .eq('user_id', ctx.userId);
 
-        if (assetErr) return errorResponse(assetErr.message, 'SUPABASE_ERROR');
+        if (assetErr) {
+          await ctx.client
+            .from('asset_valuations')
+            .delete()
+            .eq('id', valRow.id)
+            .eq('user_id', ctx.userId);
+          return errorResponse(assetErr.message, 'SUPABASE_ERROR');
+        }
 
         return okResponse(
           {
@@ -895,6 +908,18 @@ export function registerAssetTools(
 
       try {
         const ctx = await db.getContext(userId);
+        const { data: existingAsset, error: findErr } = await ctx.client
+          .from('assets')
+          .select('id')
+          .eq('id', assetId)
+          .eq('user_id', ctx.userId)
+          .maybeSingle();
+
+        if (findErr) return errorResponse(findErr.message, 'SUPABASE_ERROR');
+        if (!existingAsset) {
+          return errorResponse('Bem patrimonial não encontrado.', 'NOT_FOUND');
+        }
+
         let deletedPendingCount = 0;
 
         if (deletePendingTransactions) {
@@ -939,13 +964,17 @@ export function registerAssetTools(
           }
         }
 
-        const { error } = await ctx.client
+        const { data: deletedRows, error } = await ctx.client
           .from('assets')
           .delete()
           .eq('id', assetId)
-          .eq('user_id', ctx.userId);
+          .eq('user_id', ctx.userId)
+          .select('id');
 
         if (error) return errorResponse(error.message, 'SUPABASE_ERROR');
+        if (!deletedRows || deletedRows.length === 0) {
+          return errorResponse('Bem patrimonial não encontrado.', 'NOT_FOUND');
+        }
 
         return okResponse(
           { deletedId: assetId, deletedPendingTransactions: deletedPendingCount },

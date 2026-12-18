@@ -5,6 +5,7 @@ import { dataService } from '../../services/dataService';
 export const AdminAccounts: React.FC = () => {
     const [accounts, setAccounts] = useState<any[]>([]);
     const [isLoading, setIsLoading] = useState(true);
+    const [loadError, setLoadError] = useState<string | null>(null);
 
     useEffect(() => {
         loadAllAccounts();
@@ -12,9 +13,17 @@ export const AdminAccounts: React.FC = () => {
 
     const loadAllAccounts = async () => {
         setIsLoading(true);
-        const data = await dataService.getAllAccountsForAdmin();
-        setAccounts(data);
-        setIsLoading(false);
+        setLoadError(null);
+        try {
+            const data = await dataService.getAllAccountsForAdmin();
+            setAccounts(data || []);
+        } catch (err) {
+            console.error('Erro ao carregar contas globais:', err);
+            setLoadError('Não foi possível carregar as contas.');
+            setAccounts([]);
+        } finally {
+            setIsLoading(false);
+        }
     };
 
     return (
@@ -40,6 +49,10 @@ export const AdminAccounts: React.FC = () => {
                                 <tr>
                                     <td colSpan={4} className="px-6 py-10 text-center text-gray-400">Carregando contas...</td>
                                 </tr>
+                            ) : loadError ? (
+                                <tr>
+                                    <td colSpan={4} className="px-6 py-10 text-center text-red-500 font-medium">{loadError}</td>
+                                </tr>
                             ) : accounts.length === 0 ? (
                                 <tr>
                                     <td colSpan={4} className="px-6 py-10 text-center text-gray-400">Nenhuma conta encontrada.</td>
@@ -57,8 +70,8 @@ export const AdminAccounts: React.FC = () => {
                                                 {acc.type}
                                             </span>
                                         </td>
-                                        <td className={`px-6 py-4 text-right font-bold ${acc.balance < 0 ? 'text-red-600' : 'text-emerald-600'}`}>
-                                            R$ {acc.balance.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
+                                        <td className={`px-6 py-4 text-right font-bold ${Number(acc.balance || 0) < 0 ? 'text-red-600' : 'text-emerald-600'}`}>
+                                            R$ {Number(acc.balance || 0).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}
                                         </td>
                                     </tr>
                                 ))

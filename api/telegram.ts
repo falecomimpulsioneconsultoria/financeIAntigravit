@@ -1,4 +1,5 @@
 import { processIncomingChannelMessage } from './lib/channels/processor.js';
+import { checkRateLimit, timingSafeEqualStr } from './lib/security.js';
 import type {
   ChannelMessageType,
   IncomingChannelMessage,
@@ -69,11 +70,15 @@ async function sendTelegramReply(
 
   if (!res.ok) {
     // Fallback sem Markdown caso algum caractere da descrição quebre o parser
-    await telegramApi('sendMessage', {
+    const fallbackRes = await telegramApi('sendMessage', {
       chat_id: chatId,
       text: reply.text.replace(/[*_`]/g, ''),
       ...(replyMarkup ? { reply_markup: replyMarkup } : {}),
     });
+    if (!fallbackRes.ok) {
+      const errBody = await fallbackRes.text().catch(() => '');
+      console.error('[api/telegram][SEND_FALLBACK_ERROR]', fallbackRes.status, errBody);
+    }
   }
 }
 
@@ -139,12 +144,15 @@ export async function GET(): Promise<Response> {
 export async function POST(request: Request): Promise<Response> {
   try {
     const expectedSecret = process.env.TELEGRAM_WEBHOOK_SECRET?.trim();
-    if (expectedSecret) {
-      const providedSecret =
-        request.headers.get('x-telegram-bot-api-secret-token')?.trim() || '';
-      if (providedSecret !== expectedSecret) {
-        return jsonResponse({ ok: false, error: 'Unauthorized webhook secret' }, 401);
-      }
+    if (!expectedSecret) {
+      console.error('[api/telegram][CONFIG] TELEGRAM_WEBHOOK_SECRET não configurada.');
+      return jsonResponse({ ok: false, error: 'Webhook secret not configured' }, 500);
+    }
+
+    const providedSecret =
+      request.headers.get('x-telegram-bot-api-secret-token')?.trim() || '';
+    if (!providedSecret || !timingSafeEqualStr(providedSecret, expectedSecret)) {
+      return jsonResponse({ ok: false, error: 'Unauthorized webhook secret' }, 401);
     }
 
     const update = (await request.json()) as any;
@@ -168,6 +176,11 @@ export async function POST(request: Request): Promise<Response> {
         return jsonResponse({ ok: true });
       }
 
+      const rl = checkRateLimit(`tg:${chatId}`, 30, 60_000);
+      if (!rl.allowed) {
+        return jsonResponse({ ok: true });
+      }
+
       const reply = await processIncomingChannelMessage({
         provider: 'telegram',
         externalChatId: chatId,
@@ -187,6 +200,10 @@ export async function POST(request: Request): Promise<Response> {
     }
 
     const chatId = String(msg.chat.id);
+    const rl = checkRateLimit(`tg:${chatId}`, 30, 60_000);
+    if (!rl.allowed) {
+      return jsonResponse({ ok: true });
+    }
     const username = msg.from?.username
       ? `@${msg.from.username}`
       : msg.from?.first_name || undefined;

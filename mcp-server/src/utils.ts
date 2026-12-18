@@ -14,23 +14,44 @@ export function okResponse(data: unknown, message?: string): ToolTextResponse {
   };
 }
 
+const INTERNAL_ERROR_PATTERNS = [
+  /postgres/i,
+  /pgrst/i,
+  /relation\s+"/i,
+  /column\s+"/i,
+  /violates\s+/i,
+  /syntax error at or near/i,
+  /permission denied for/i,
+  /duplicate key value/i,
+];
+
 export function errorResponse(
   error: unknown,
   code = 'OPERATION_FAILED',
 ): ToolTextResponse {
-  const message =
+  const rawMessage =
     error instanceof Error
       ? error.message
       : typeof error === 'string'
         ? error
         : 'Erro inesperado ao executar operação.';
 
+  logStderr('ERROR', `[${code}] ${rawMessage}`);
+
+  const isInternalDetails =
+    code === 'INTERNAL_ERROR' ||
+    INTERNAL_ERROR_PATTERNS.some((pattern) => pattern.test(rawMessage));
+
+  const safeMessage = isInternalDetails
+    ? 'Erro interno ao processar a operação.'
+    : rawMessage;
+
   return {
     isError: true,
     content: [
       {
         type: 'text',
-        text: JSON.stringify({ ok: false, code, error: message }, null, 2),
+        text: JSON.stringify({ ok: false, code, error: safeMessage }, null, 2),
       },
     ],
   };

@@ -178,14 +178,14 @@ export const AdminDashboard: React.FC = () => {
                                 <p className="text-sm font-semibold text-gray-500">Próximos 60 dias</p>
                                 <p className="text-2xl font-extrabold text-indigo-600">R$ {stats.forecast60d.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</p>
                                 <div className="w-full bg-gray-100 h-1.5 rounded-full overflow-hidden">
-                                    <div className="bg-indigo-600 h-full w-[70%]" style={{ width: `${(stats.forecast60d / stats.mrr) * 50}%` }}></div>
+                                    <div className="bg-indigo-600 h-full w-[70%]" style={{ width: `${stats.mrr > 0 ? Math.min(100, (stats.forecast60d / stats.mrr) * 50) : 0}%` }}></div>
                                 </div>
                             </div>
                             <div className="space-y-2">
                                 <p className="text-sm font-semibold text-gray-500">Próximos 90 dias</p>
                                 <p className="text-2xl font-extrabold text-emerald-600">R$ {stats.forecast90d.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</p>
                                 <div className="w-full bg-gray-100 h-1.5 rounded-full overflow-hidden">
-                                    <div className="bg-emerald-600 h-full w-[45%]" style={{ width: `${(stats.forecast90d / stats.mrr) * 30}%` }}></div>
+                                    <div className="bg-emerald-600 h-full w-[45%]" style={{ width: `${stats.mrr > 0 ? Math.min(100, (stats.forecast90d / stats.mrr) * 30) : 0}%` }}></div>
                                 </div>
                             </div>
                         </div>
@@ -253,7 +253,7 @@ export const AdminDashboard: React.FC = () => {
                             <svg className="w-32 h-32" fill="currentColor" viewBox="0 0 24 24"><path d="M11 2v20c-5.07-0-9.25-3.08-10.45-7.3l2.87-.63C4.14 16.92 7.22 19 11 19V5c3.78 0 6.86 2.08 7.58 4.93l2.87-.63C20.25 5.08 16.07 2 11 2z" /></svg>
                         </div>
                         <h3 className="font-bold text-lg mb-1 relative z-10">Meta de Crescimento</h3>
-                        <p className="text-blue-100 text-xs mb-4 relative z-10">Faltam {(stats.totalUsers % 100) - 100} usuários para o próximo marco de 100.</p>
+                        <p className="text-blue-100 text-xs mb-4 relative z-10">Faltam {100 - (stats.totalUsers % 100)} usuários para o próximo marco de 100.</p>
                         <div className="w-full bg-white/20 h-2 rounded-full mb-4">
                             <div className="bg-white h-full rounded-full" style={{ width: `${stats.totalUsers % 100}%` }}></div>
                         </div>

@@ -8,7 +8,7 @@ import { fetchUserLoans } from '../tools/loans.js';
 import { fetchUserAssets } from '../tools/assets.js';
 import { fetchUserCreditCardsData } from '../tools/creditCards.js';
 import { buildContactBalancesReport } from '../tools/contacts.js';
-import { mapDbTransactionToDomain } from '../tools/transactions.js';
+import { fetchAllUserTransactions, mapDbTransactionToDomain } from '../tools/transactions.js';
 import {
   buildFinancialSummary,
   buildNotificationsReport,
@@ -295,19 +295,18 @@ export function registerResources(
     async () => {
       const ctx = await db.getContext();
       const today = getTodayISO();
-      const [assets, txRes, accRes] = await Promise.all([
+      const [assets, rawTransactions, accRes] = await Promise.all([
         fetchUserAssets(ctx),
-        ctx.client.from('transactions').select('*').eq('user_id', ctx.userId),
+        fetchAllUserTransactions(ctx),
         ctx.client
           .from('accounts')
           .select('id, name, balance, color, type, icon')
           .eq('user_id', ctx.userId),
       ]);
 
-      if (txRes.error) throw new Error(txRes.error.message);
       if (accRes.error) throw new Error(accRes.error.message);
 
-      const transactions = (txRes.data || []).map(mapDbTransactionToDomain);
+      const transactions = rawTransactions.map(mapDbTransactionToDomain);
       const accounts: Account[] = (accRes.data || []).map((a: any) => ({
         id: a.id,
         name: a.name,

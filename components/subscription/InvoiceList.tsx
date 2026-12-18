@@ -1,5 +1,6 @@
 import React from 'react';
 import { Invoice } from '../../types';
+import { getSafeUrl } from '../../services/uiUtils';
 
 interface InvoiceListProps {
     invoices: Invoice[];
@@ -17,7 +18,15 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({ invoices }) => {
                 <div className="p-8 text-center text-gray-400 text-sm">Nenhuma fatura encontrada.</div>
             ) : (
                 <div className="divide-y divide-gray-100">
-                    {invoices.map((invoice) => (
+                    {invoices.map((invoice) => {
+                        const safePdfUrl = getSafeUrl(invoice.pdfUrl);
+                        const dueDateObj = invoice.dueDate ? new Date(invoice.dueDate) : null;
+                        const formattedDueDate =
+                            dueDateObj && Number.isFinite(dueDateObj.getTime())
+                                ? dueDateObj.toLocaleDateString('pt-BR')
+                                : 'Data não informada';
+
+                        return (
                         <div key={invoice.id} className="p-4 flex items-center justify-between hover:bg-gray-50 transition-colors group">
                             <div className="flex items-center gap-4">
                                 <div className={`w-10 h-10 rounded-xl flex items-center justify-center ${
@@ -31,12 +40,12 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({ invoices }) => {
                                 </div>
                                 <div>
                                     <p className="text-sm font-bold text-gray-900">Fatura #{invoice.referenceMonth.replace('/', '')}</p>
-                                    <p className="text-xs text-gray-500 font-medium">Vencimento: {new Date(invoice.dueDate).toLocaleDateString('pt-BR')}</p>
+                                    <p className="text-xs text-gray-500 font-medium">Vencimento: {formattedDueDate}</p>
                                 </div>
                             </div>
                             
                             <div className="text-right">
-                                <p className="text-sm font-black text-gray-900">R$ {invoice.amount.toFixed(2)}</p>
+                                <p className="text-sm font-black text-gray-900">R$ {Number(invoice.amount || 0).toFixed(2)}</p>
                                 <span className={`text-[10px] font-bold uppercase tracking-wider ${
                                      invoice.status === 'PAID' ? 'text-green-600' :
                                      invoice.status === 'PENDING' ? 'text-amber-600' :
@@ -46,13 +55,28 @@ export const InvoiceList: React.FC<InvoiceListProps> = ({ invoices }) => {
                                 </span>
                             </div>
 
-                            <a href={invoice.pdfUrl} className="p-2 text-gray-400 hover:text-blue-600 opacity-0 group-hover:opacity-100 transition-all">
-                                <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
-                                </svg>
-                            </a>
+                            {safePdfUrl ? (
+                                <a
+                                    href={safePdfUrl}
+                                    target="_blank"
+                                    rel="noopener noreferrer"
+                                    className="p-2 text-gray-400 hover:text-blue-600 opacity-0 group-hover:opacity-100 transition-all"
+                                    title="Baixar fatura em PDF"
+                                >
+                                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                    </svg>
+                                </a>
+                            ) : (
+                                <span className="p-2 text-gray-200 cursor-not-allowed" title="PDF indisponível">
+                                    <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4" />
+                                    </svg>
+                                </span>
+                            )}
                         </div>
-                    ))}
+                        );
+                    })}
                 </div>
             )}
         </div>

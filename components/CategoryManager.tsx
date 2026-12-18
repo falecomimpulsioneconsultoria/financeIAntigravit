@@ -6,12 +6,14 @@ import { CategoryForm } from './CategoryForm';
 import { authService } from '../services/authService';
 import { generateChartOfAccounts } from '../services/geminiService';
 import { dataService } from '../services/dataService';
+import { getCategoryColorClasses } from '../services/uiUtils';
 
 interface CategoryManagerProps {
     categories: Category[];
     onAdd: (category: Omit<Category, 'id'>) => void;
     onEdit: (id: string, category: Omit<Category, 'id'>) => void;
     onDelete: (id: string) => void;
+    onRefreshCategories?: () => Promise<void> | void;
 }
 
 // Interface estendida para uso interno na renderização recursiva
@@ -40,13 +42,13 @@ const DreHierarchyLabel = ({ code }: { code?: DreCategory }) => {
     return (
         <div className="flex flex-col sm:flex-row sm:items-center gap-1 sm:gap-1.5 text-xs text-gray-600">
             <span className="font-semibold uppercase tracking-tight text-[10px] text-gray-500 bg-gray-100 px-1.5 py-0.5 rounded border border-gray-200 w-fit">{parts[0]}</span>
-            <span className="hidden sm:inline text-gray-300">â€º</span>
+            <span className="hidden sm:inline text-gray-300">›</span>
             <span className="truncate">{parts[1]}</span>
         </div>
     );
 };
 
-export const CategoryManager: React.FC<CategoryManagerProps> = ({ categories, onAdd, onEdit, onDelete }) => {
+export const CategoryManager: React.FC<CategoryManagerProps> = ({ categories, onAdd, onEdit, onDelete, onRefreshCategories }) => {
     const [activeTab, setActiveTab] = useState<TransactionType>('EXPENSE');
     const [isEditing, setIsEditing] = useState(false);
     const [editingId, setEditingId] = useState<string | null>(null);
@@ -133,9 +135,10 @@ export const CategoryManager: React.FC<CategoryManagerProps> = ({ categories, on
         try {
             const generatedData = await generateChartOfAccounts(currentUser.accountType, aiActivity, aiDetailLevel);
             if (generatedData && generatedData.length > 0) {
-                await dataService.createCategoriesBatch(currentUser.id, generatedData);
-                alert("Plano de contas gerado com sucesso! A página será atualizada.");
-                window.location.reload();
+                const effectiveId = currentUser.ownerId || currentUser.id;
+                await dataService.createCategoriesBatch(effectiveId, generatedData);
+                await onRefreshCategories?.();
+                alert("Plano de contas gerado com sucesso!");
             } else {
                 alert("A IA não retornou categorias válidas. Tente detalhar mais.");
             }
@@ -203,7 +206,7 @@ export const CategoryManager: React.FC<CategoryManagerProps> = ({ categories, on
 
                         <div className="flex flex-col gap-0.5 relative z-10">
                             <div className="flex items-center gap-2">
-                                <div className={`w-2.5 h-2.5 rounded-full bg-${node.color}-500 shadow-sm ring-2 ring-white`}></div>
+                                <div className={`w-2.5 h-2.5 rounded-full ${getCategoryColorClasses(node.color).dotClass} shadow-sm ring-2 ring-white`}></div>
                                 <h3 className={`text-gray-800 ${node.depth === 0 ? 'font-bold text-base' : 'font-medium text-sm'}`}>{node.name}</h3>
                             </div>
                         </div>

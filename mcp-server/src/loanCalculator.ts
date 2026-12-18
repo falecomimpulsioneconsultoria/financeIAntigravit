@@ -5,17 +5,18 @@ export const roundMoney = (value: number): number => {
   return Math.round((value + Number.EPSILON) * 100) / 100;
 };
 
-export const getTodayISO = (): string => {
-  const now = new Date();
-  const y = now.getFullYear();
-  const m = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}-${m}-${d}`;
-};
+export const getTodayISO = (): string =>
+  new Intl.DateTimeFormat('en-CA', {
+    timeZone: 'America/Sao_Paulo',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+  }).format(new Date());
 
 const parseISODateUTC = (dateStr: string): Date => {
-  const [y, m, d] = dateStr.split('T')[0].split('-').map(Number);
-  return new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  const clean = (dateStr || '').trim().split('T')[0];
+  const [y, m, d] = clean.split('-').map(Number);
+  return new Date(Date.UTC(y || 1970, (m || 1) - 1, d || 1));
 };
 
 export const addDaysISO = (dateStr: string, days: number): string => {

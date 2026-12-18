@@ -98,7 +98,7 @@ export const AccountList: React.FC<AccountListProps> = ({ accounts, transactions
   const colors = [
     { name: 'Azul', value: 'blue', gradient: 'from-blue-500 to-blue-600', text: 'text-blue-600', light: 'bg-blue-50', bg: 'bg-blue-500' },
     { name: 'Verde', value: 'green', gradient: 'from-green-500 to-green-600', text: 'text-green-600', light: 'bg-green-50', bg: 'bg-green-500' },
-    { name: 'Roxo', value: 'emerald', gradient: 'from-emerald-500 to-emerald-600', text: 'text-emerald-600', light: 'bg-emerald-50', bg: 'bg-emerald-500' },
+    { name: 'Roxo', value: 'purple', gradient: 'from-purple-500 to-purple-600', text: 'text-purple-600', light: 'bg-purple-50', bg: 'bg-purple-500' },
     { name: 'Laranja', value: 'orange', gradient: 'from-orange-500 to-orange-600', text: 'text-orange-600', light: 'bg-orange-50', bg: 'bg-orange-500' },
     { name: 'Vermelho', value: 'red', gradient: 'from-red-500 to-red-600', text: 'text-red-600', light: 'bg-red-50', bg: 'bg-red-500' },
     { name: 'Amarelo', value: 'yellow', gradient: 'from-yellow-400 to-yellow-500', text: 'text-yellow-600', light: 'bg-yellow-50', bg: 'bg-yellow-500' },

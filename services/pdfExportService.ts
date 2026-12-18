@@ -19,6 +19,7 @@ import {
   ASSET_LIQUIDITY_CONFIG,
   roundMoney,
 } from "./assetCalculator";
+import { getLocalTodayISO, normalizeISODate } from "./dateUtils";
 
 export interface TransactionExportSummary {
   incomeRealized: number;
@@ -85,15 +86,18 @@ const COLORS = {
   blue: [37, 99, 235] as RgbColor,
 };
 
-const formatCurrency = (value: number): string =>
-  `R$ ${value.toLocaleString("pt-BR", {
+const formatCurrency = (value: number): string => {
+  const safeValue = Number.isFinite(Number(value)) ? Number(value) : 0;
+  return `R$ ${safeValue.toLocaleString("pt-BR", {
     minimumFractionDigits: 2,
     maximumFractionDigits: 2,
   })}`;
+};
 
 const formatDateBr = (isoDate: string): string => {
   if (!isoDate) return "-";
-  const [year, month, day] = isoDate.split("-");
+  const clean = normalizeISODate(isoDate);
+  const [year, month, day] = clean.split("-");
   if (!year || !month || !day) return isoDate;
   return `${day}/${month}/${year}`;
 };
@@ -123,9 +127,9 @@ const getTransactionFinancials = (
   const isFullyPaid = tx.status === "PAID";
   const realized = hasChildren ? totalRealized : isFullyPaid ? tx.amount : 0;
   const balance = Math.max(0, tx.amount - realized);
-  const todayIso = new Date().toISOString().split("T")[0];
+  const todayIso = getLocalTodayISO();
   const isPartial = !isFullyPaid && totalRealized > 0;
-  const isOverdue = !isFullyPaid && tx.date < todayIso;
+  const isOverdue = !isFullyPaid && normalizeISODate(tx.date) < todayIso;
 
   let statusLabel = "Pendente";
   let statusColor: RgbColor = COLORS.slate;
@@ -434,7 +438,9 @@ export const exportTransactionsToPdf = ({
     const recurrenceSuffix = tx.isRecurring
       ? tx.recurringType === "FIXED"
         ? " (Fixo)"
-        : ` (${tx.installmentCurrent}/${tx.installmentTotal})`
+        : Number.isFinite(tx.installmentCurrent) && Number.isFinite(tx.installmentTotal)
+        ? ` (${tx.installmentCurrent}/${tx.installmentTotal})`
+        : " (Parcelado)"
       : "";
 
     const cellValues: Record<ColumnKey, CellDef> = {
@@ -537,7 +543,7 @@ export const exportTransactionsToPdf = ({
   }
 
   const fileName = filters.ignoreDate
-    ? `lancamentos_completo_${new Date().toISOString().split("T")[0]}.pdf`
+    ? `lancamentos_completo_${getLocalTodayISO()}.pdf`
     : `lancamentos_${filters.startDate}_a_${filters.endDate}.pdf`;
 
   doc.save(fileName);
@@ -1180,6 +1186,6 @@ export const exportAssetsReportToPdf = (params: ExportAssetsPdfParams): void => 
     );
   }
 
-  const todayIso = new Date().toISOString().split("T")[0];
+  const todayIso = getLocalTodayISO();
   doc.save(`relatorio_patrimonio_${todayIso}.pdf`);
 };

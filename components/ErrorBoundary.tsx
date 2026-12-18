@@ -1,5 +1,6 @@
 import React from 'react';
 import type { ErrorInfo, ReactNode } from 'react';
+import { authService } from '../services/authService';
 
 interface Props {
   children?: ReactNode;
@@ -19,7 +20,6 @@ export class ErrorBoundary extends React.Component<Props, State> {
   };
 
   public static getDerivedStateFromError(error: Error): State {
-    // Update state so the next render will show the fallback UI.
     return { hasError: true, error, errorInfo: null };
   }
 
@@ -32,10 +32,21 @@ export class ErrorBoundary extends React.Component<Props, State> {
     window.location.reload();
   };
 
-  private handleReset = () => {
+  private handleReset = async () => {
+    try {
+      await authService.logout();
+    } catch {
+      // ignore logout error during crash recovery
+    } finally {
+      try {
+        sessionStorage.clear();
+        localStorage.removeItem('finances_current_user_cache');
+      } catch {
+        // ignore storage access issues
+      }
       this.setState({ hasError: false, error: null, errorInfo: null });
-      localStorage.removeItem('finances_current_user_cache'); 
-      window.location.href = '/'; 
+      window.location.href = '/';
+    }
   };
 
   public render() {
@@ -52,8 +63,8 @@ export class ErrorBoundary extends React.Component<Props, State> {
             <p className="text-gray-600 mb-6 text-sm">
               Ocorreu um erro inesperado ao carregar a aplicação. Tente recarregar a página.
             </p>
-            
-            {this.state.error && (
+
+            {import.meta.env.DEV && this.state.error && (
                 <div className="mb-6 p-3 bg-red-50 rounded-lg text-left overflow-auto max-h-32">
                     <p className="text-xs font-mono text-red-800 break-all">{this.state.error.toString()}</p>
                 </div>

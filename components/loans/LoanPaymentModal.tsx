@@ -107,25 +107,31 @@ export const LoanPaymentModal: React.FC<LoanPaymentModalProps> = ({
     } else if (paymentType === 'FULL_SETTLEMENT') {
       setAmountStr(String(summary.totalPayoffAmount));
     } else if (paymentType === 'INTEREST_AND_AMORTIZATION') {
-      const currentVal = parseFloat(amountStr.replace(',', '.')) || 0;
-      if (currentVal <= summary.renewalAmount) {
-        const suggested = Math.min(
-          summary.totalPayoffAmount,
-          summary.renewalAmount + Math.min(loan?.currentPrincipal || 0, 1000),
-        );
-        setAmountStr(String(Number(suggested.toFixed(2))));
-      }
+      setAmountStr((prevStr) => {
+        const currentVal = parseFloat(prevStr.replace(',', '.')) || 0;
+        if (currentVal <= summary.renewalAmount) {
+          const suggested = Math.min(
+            summary.totalPayoffAmount,
+            summary.renewalAmount + Math.min(loan?.currentPrincipal || 0, 1000),
+          );
+          return String(Number(suggested.toFixed(2)));
+        }
+        return prevStr;
+      });
     } else if (paymentType === 'EARLY_AMORTIZATION') {
-      const currentVal = parseFloat(amountStr.replace(',', '.')) || 0;
-      if (currentVal <= 0 || currentVal >= (loan?.currentPrincipal || 0)) {
-        const suggested = Math.min(
-          (loan?.currentPrincipal || 0) / 2,
-          1000,
-        );
-        setAmountStr(suggested > 0 ? String(Number(suggested.toFixed(2))) : '');
-      }
+      setAmountStr((prevStr) => {
+        const currentVal = parseFloat(prevStr.replace(',', '.')) || 0;
+        if (currentVal <= 0 || currentVal >= (loan?.currentPrincipal || 0)) {
+          const suggested = Math.min(
+            (loan?.currentPrincipal || 0) / 2,
+            1000,
+          );
+          return suggested > 0 ? String(Number(suggested.toFixed(2))) : '';
+        }
+        return prevStr;
+      });
     }
-  }, [paymentType, paymentDate, summary?.renewalAmount, summary?.totalPayoffAmount]);
+  }, [paymentType, paymentDate, summary?.renewalAmount, summary?.totalPayoffAmount, loan?.currentPrincipal]);
 
   const incomeCategories = useMemo(
     () => categories.filter((c) => c.type === 'INCOME'),

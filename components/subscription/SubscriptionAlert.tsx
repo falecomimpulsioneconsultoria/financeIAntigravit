@@ -9,12 +9,26 @@ interface SubscriptionAlertProps {
 
 export const SubscriptionAlert: React.FC<SubscriptionAlertProps> = ({ user }) => {
   const now = new Date();
-  const expDate = new Date(user.expirationDate);
-  const diffTime = expDate.getTime() - now.getTime();
-  const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+  const expDate = user.expirationDate ? new Date(user.expirationDate) : null;
+  const hasValidExp = Boolean(expDate && Number.isFinite(expDate.getTime()));
+  const diffTime = hasValidExp ? expDate!.getTime() - now.getTime() : 0;
+  const diffDays = hasValidExp ? Math.ceil(diffTime / (1000 * 60 * 60 * 24)) : 999;
 
-  const isOverdue = user.paymentStatus === 'OVERDUE' || diffTime < 0;
-  const isExpiringSoon = diffDays <= 5 && diffDays >= 0 && user.role === 'USER';
+  const isOverdue = user.paymentStatus === 'OVERDUE' || (hasValidExp && diffTime < 0);
+  const isExpiringSoon = hasValidExp && diffDays <= 5 && diffDays >= 0 && user.role === 'USER';
+
+  const handleOpenSupport = () => {
+    const rawNumber = String(import.meta.env.VITE_SUPPORT_WHATSAPP_NUMBER || '').replace(/\D/g, '');
+    if (rawNumber.length >= 10) {
+      window.open(
+        `https://api.whatsapp.com/send?phone=${rawNumber}`,
+        '_blank',
+        'noopener,noreferrer',
+      );
+      return;
+    }
+    window.location.href = 'mailto:suporte@finances-ia.com?subject=Regulariza%C3%A7%C3%A3o%20de%20Assinatura';
+  };
 
   if (isOverdue && user.role === 'USER') {
     return (
@@ -27,10 +41,14 @@ export const SubscriptionAlert: React.FC<SubscriptionAlertProps> = ({ user }) =>
           </div>
           <div>
             <p className="text-sm font-bold text-red-900">Acesso Restrito (Somente Leitura)</p>
-            <p className="text-xs text-red-700">Sua assinatura expirou em {expDate.toLocaleDateString('pt-BR')}. Regularize para voltar a adicionar e editar dados.</p>
+            <p className="text-xs text-red-700">
+              {hasValidExp
+                ? `Sua assinatura expirou em ${expDate!.toLocaleDateString('pt-BR')}. Regularize para voltar a adicionar e editar dados.`
+                : 'Sua assinatura está pendente de regularização. Regularize para voltar a adicionar e editar dados.'}
+            </p>
           </div>
         </div>
-        <Button size="sm" className="bg-red-600 text-white hover:bg-red-700 shrink-0 ml-4 font-bold shadow-sm" onClick={() => window.open('https://api.whatsapp.com/send?phone=YOUR_SUPPORT_NUMBER', '_blank')}>
+        <Button size="sm" className="bg-red-600 text-white hover:bg-red-700 shrink-0 ml-4 font-bold shadow-sm" onClick={handleOpenSupport}>
           Renovar Agora
         </Button>
       </div>
@@ -51,7 +69,7 @@ export const SubscriptionAlert: React.FC<SubscriptionAlertProps> = ({ user }) =>
             <p className="text-xs text-amber-700">Sua assinatura vence em {diffDays === 0 ? 'hoje' : `${diffDays} ${diffDays === 1 ? 'dia' : 'dias'}`}. Regularize para não perder o acesso.</p>
           </div>
         </div>
-        <Button variant="outline" size="sm" className="bg-white border-amber-200 text-amber-700 hover:bg-amber-100 shrink-0 ml-4 font-bold" onClick={() => window.open('https://api.whatsapp.com/send?phone=YOUR_SUPPORT_NUMBER', '_blank')}>
+        <Button variant="outline" size="sm" className="bg-white border-amber-200 text-amber-700 hover:bg-amber-100 shrink-0 ml-4 font-bold" onClick={handleOpenSupport}>
           Regularizar
         </Button>
       </div>

@@ -132,6 +132,9 @@ export function ContactFormModal({
       } else {
         onClose();
       }
+    } catch (err: any) {
+      console.error('Erro ao salvar contato:', err);
+      setErrors({ _duplicate: err?.message || 'Não foi possível salvar o contato. Tente novamente.' });
     } finally {
       setSaving(false);
     }

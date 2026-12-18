@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { User } from '../../types';
 import { authService } from '../../services/authService';
 import { Button } from '../ui/Button';
@@ -79,6 +79,15 @@ export const AdminChangePasswordModal: React.FC<AdminChangePasswordModalProps> =
     const [confirmPassword, setConfirmPassword] = useState('');
     const [showNewPassword, setShowNewPassword] = useState(false);
     const [showConfirmPassword, setShowConfirmPassword] = useState(false);
+    const closeTimerRef = useRef<number | null>(null);
+
+    useEffect(() => {
+        return () => {
+            if (closeTimerRef.current !== null) {
+                window.clearTimeout(closeTimerRef.current);
+            }
+        };
+    }, []);
     const [isSubmitting, setIsSubmitting] = useState(false);
     const [errorMessage, setErrorMessage] = useState<string | null>(null);
     const [successMessage, setSuccessMessage] = useState<string | null>(null);
@@ -134,7 +143,10 @@ export const AdminChangePasswordModal: React.FC<AdminChangePasswordModalProps> =
             if (onSuccess) {
                 onSuccess(user);
             }
-            setTimeout(() => {
+            if (closeTimerRef.current !== null) {
+                window.clearTimeout(closeTimerRef.current);
+            }
+            closeTimerRef.current = window.setTimeout(() => {
                 onClose();
             }, 900);
         } catch (err: any) {

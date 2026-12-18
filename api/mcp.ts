@@ -4,18 +4,25 @@ import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/
 import type { AppConfig } from '../mcp-server/src/config.js';
 import { FinancesSupabaseManager } from '../mcp-server/src/supabase.js';
 import { createFinancesMcpServer } from '../mcp-server/src/server.js';
+import {
+  buildCorsHeaders,
+  checkRateLimit,
+  getClientIp,
+  timingSafeEqualStr,
+} from './lib/security.js';
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
-  'Access-Control-Allow-Headers':
+function getCorsHeaders(request: Request): Record<string, string> {
+  return buildCorsHeaders(
+    request,
+    'GET, POST, DELETE, OPTIONS',
     'Content-Type, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, x-api-key',
-  'Access-Control-Expose-Headers': 'Mcp-Session-Id',
-};
+    'Mcp-Session-Id',
+  );
+}
 
-function withCors(response: Response): Response {
+function withCors(request: Request, response: Response): Response {
   const headers = new Headers(response.headers);
-  for (const [key, value] of Object.entries(CORS_HEADERS)) {
+  for (const [key, value] of Object.entries(getCorsHeaders(request))) {
     headers.set(key, value);
   }
   return new Response(response.body, {
@@ -25,7 +32,12 @@ function withCors(response: Response): Response {
   });
 }
 
-function jsonError(status: number, code: number, message: string): Response {
+function jsonError(
+  request: Request,
+  status: number,
+  code: number,
+  message: string,
+): Response {
   return new Response(
     JSON.stringify({
       jsonrpc: '2.0',
@@ -36,7 +48,7 @@ function jsonError(status: number, code: number, message: string): Response {
       status,
       headers: {
         'Content-Type': 'application/json',
-        ...CORS_HEADERS,
+        ...getCorsHeaders(request),
       },
     },
   );
@@ -55,15 +67,6 @@ function extractRequestToken(request: Request): string | null {
 
   const xApiKey = request.headers.get('x-api-key')?.trim();
   if (xApiKey) return xApiKey;
-
-  try {
-    const url = new URL(request.url);
-    const queryKey =
-      url.searchParams.get('api_key') || url.searchParams.get('token');
-    if (queryKey?.trim()) return queryKey.trim();
-  } catch {
-    // ignore malformed URL
-  }
 
   return null;
 }
@@ -147,11 +150,12 @@ async function resolveManagerForRequest(
       .maybeSingle();
 
     if (keyErr) {
+      console.error('[api/mcp][KEY_LOOKUP]', keyErr.message);
       return {
         ok: false,
         status: 500,
         code: -32603,
-        message: `Erro ao validar chave MCP: ${keyErr.message}`,
+        message: 'Erro interno ao validar chave MCP.',
       };
     }
 
@@ -166,7 +170,7 @@ async function resolveManagerForRequest(
 
     const { data: profile, error: profErr } = await serviceClient
       .from('profiles')
-      .select('id, email, is_active, owner_id')
+      .select('id, email, is_active, owner_id, role, permissions, payment_status')
       .eq('id', (keyRow as any).user_id)
       .maybeSingle();
 
@@ -179,38 +183,98 @@ async function resolveManagerForRequest(
       };
     }
 
-    if ((profile as any).is_active === false) {
+    const profileRow = profile as {
+      id: string;
+      email?: string | null;
+      is_active?: boolean | null;
+      owner_id?: string | null;
+      role?: string | null;
+      permissions?: Record<string, unknown> | null;
+      payment_status?: string | null;
+    };
+
+    if (profileRow.is_active === false || profileRow.payment_status === 'SUSPENDED') {
       return {
         ok: false,
         status: 403,
         code: -32002,
-        message: 'Conta desativada. Regularize o acesso para utilizar o servidor MCP.',
+        message: 'Conta desativada ou suspensa. Regularize o acesso para utilizar o servidor MCP.',
       };
     }
 
-    const effectiveUserId: string =
-      (profile as any).owner_id || (profile as any).id;
+    if (profileRow.owner_id) {
+      if (profileRow.permissions?.manageTransactions !== true) {
+        return {
+          ok: false,
+          status: 403,
+          code: -32002,
+          message: 'Seu perfil de equipe não possui permissão para operar o servidor MCP.',
+        };
+      }
 
-    // Update last_used_at asynchronously (non-blocking)
-    serviceClient
-      .from('mcp_api_keys')
-      .update({ last_used_at: new Date().toISOString() })
-      .eq('id', (keyRow as any).id)
-      .then(() => {});
+      const { data: ownerProfile } = await serviceClient
+        .from('profiles')
+        .select('id, is_active, payment_status')
+        .eq('id', profileRow.owner_id)
+        .maybeSingle();
+
+      const ownerRow = ownerProfile as {
+        id: string;
+        is_active?: boolean | null;
+        payment_status?: string | null;
+      } | null;
+
+      if (
+        !ownerRow ||
+        ownerRow.is_active === false ||
+        ownerRow.payment_status === 'SUSPENDED'
+      ) {
+        return {
+          ok: false,
+          status: 403,
+          code: -32002,
+          message: 'A conta principal vinculada está desativada ou suspensa.',
+        };
+      }
+    }
+
+    const effectiveUserId: string = profileRow.owner_id || profileRow.id;
+
+    try {
+      await serviceClient
+        .from('mcp_api_keys')
+        .update({ last_used_at: new Date().toISOString() })
+        .eq('id', (keyRow as any).id);
+    } catch (updateErr) {
+      console.error(
+        '[api/mcp][LAST_USED]',
+        updateErr instanceof Error ? updateErr.message : updateErr,
+      );
+    }
 
     const userScopedDb = FinancesSupabaseManager.forResolvedUser(
       config,
-      serviceClient,
+      serviceClient as unknown as Parameters<typeof FinancesSupabaseManager.forResolvedUser>[1],
       effectiveUserId,
-      (profile as any).email || undefined,
+      profileRow.email || undefined,
     );
 
     return { ok: true, db: userScopedDb };
   }
 
-  // 2. Legacy single-tenant fallback (MCP_HTTP_API_KEY + MCP_USER_EMAIL/PASSWORD)
+  // 2. Legacy single-tenant fallback (requer MCP_HTTP_API_KEY obrigatória)
   if (hasLegacyAuth) {
-    if (config.httpApiKey && token !== config.httpApiKey) {
+    if (!config.httpApiKey) {
+      console.error('[api/mcp][CONFIG] Fallback legado ativo sem MCP_HTTP_API_KEY configurada.');
+      return {
+        ok: false,
+        status: 401,
+        code: -32001,
+        message: 'Autenticação MCP não configurada corretamente. Utilize sua chave pessoal (finai_u_...).',
+      };
+    }
+
+    if (!token || !timingSafeEqualStr(token, config.httpApiKey)) {
       return {
         ok: false,
         status: 401,
@@ -232,7 +296,7 @@ async function resolveManagerForRequest(
       status: 401,
       code: -32001,
       message:
-        'Chave MCP ausente. Gere sua chave em Configurações → Conectar IA (MCP) e envie via Authorization: Bearer <chave>, x-api-key ou ?api_key=...',
+        'Chave MCP ausente. Gere sua chave em Configurações → Conectar IA (MCP) e envie via header Authorization: Bearer <chave> ou x-api-key.',
     };
   }
 
@@ -244,8 +308,8 @@ async function resolveManagerForRequest(
   };
 }
 
-export async function OPTIONS(): Promise<Response> {
-  return new Response(null, { status: 204, headers: CORS_HEADERS });
+export async function OPTIONS(request: Request): Promise<Response> {
+  return new Response(null, { status: 204, headers: getCorsHeaders(request) });
 }
 
 export async function GET(request: Request): Promise<Response> {
@@ -279,13 +343,14 @@ export async function GET(request: Request): Promise<Response> {
         status: 200,
         headers: {
           'Content-Type': 'application/json',
-          ...CORS_HEADERS,
+          ...getCorsHeaders(request),
         },
       },
     );
   }
 
   return jsonError(
+    request,
     405,
     -32000,
     'SSE GET não habilitado no modo stateless. Utilize POST /mcp.',
@@ -294,11 +359,21 @@ export async function GET(request: Request): Promise<Response> {
 
 export async function POST(request: Request): Promise<Response> {
   try {
+    const rl = checkRateLimit(`mcp:${getClientIp(request)}`, 120, 60_000);
+    if (!rl.allowed) {
+      return jsonError(
+        request,
+        429,
+        -32003,
+        'Limite de requisições excedido. Tente novamente em instantes.',
+      );
+    }
+
     const config = loadVercelConfig();
     const resolved = await resolveManagerForRequest(request, config);
 
-    if (!resolved.ok) {
-      return jsonError(resolved.status, resolved.code, resolved.message);
+    if ('status' in resolved) {
+      return jsonError(request, resolved.status, resolved.code, resolved.message);
     }
 
     const server = createFinancesMcpServer(resolved.db);
@@ -309,17 +384,22 @@ export async function POST(request: Request): Promise<Response> {
 
     await server.connect(transport);
     const response = await transport.handleRequest(request);
-    return withCors(response);
+    return withCors(request, response);
   } catch (err) {
     const message =
       err instanceof Error
         ? err.message
         : 'Erro interno ao processar requisição MCP.';
     console.error('[api/mcp][ERROR]', message);
-    return jsonError(500, -32603, message);
+    return jsonError(
+      request,
+      500,
+      -32603,
+      'Erro interno ao processar requisição MCP.',
+    );
   }
 }
 
-export async function DELETE(): Promise<Response> {
-  return jsonError(405, -32000, 'DELETE não suportado no modo stateless.');
+export async function DELETE(request: Request): Promise<Response> {
+  return jsonError(request, 405, -32000, 'DELETE não suportado no modo stateless.');
 }

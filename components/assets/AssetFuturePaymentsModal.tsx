@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { NumericFormat } from 'react-number-format';
 import {
   Account,
@@ -169,6 +169,17 @@ export const AssetPaymentScheduleEditor: React.FC<AssetPaymentScheduleEditorProp
   currency = 'BRL',
 }) => {
   const [showFullSchedule, setShowFullSchedule] = useState(false);
+  const customPaymentKeysRef = useRef<WeakMap<object, string>>(new WeakMap());
+  const customPaymentKeySeqRef = useRef(0);
+  const getCustomPaymentKey = (item: AssetCustomPaymentInput): string => {
+    let key = customPaymentKeysRef.current.get(item);
+    if (!key) {
+      customPaymentKeySeqRef.current += 1;
+      key = `cp_item_${customPaymentKeySeqRef.current}`;
+      customPaymentKeysRef.current.set(item, key);
+    }
+    return key;
+  };
 
   const expenseCategories = useMemo(
     () => categories.filter((c) => c.type === 'EXPENSE'),
@@ -535,7 +546,7 @@ export const AssetPaymentScheduleEditor: React.FC<AssetPaymentScheduleEditorProp
           <div className="space-y-3">
             {value.customPayments.map((cp, index) => (
               <div
-                key={index}
+                key={getCustomPaymentKey(cp)}
                 className="p-3.5 rounded-xl border border-gray-200 bg-gray-50/70 space-y-3"
               >
                 <div className="flex items-center justify-between gap-2">

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button } from './ui/Button';
 import {
   ChannelAiSettings,
@@ -24,6 +24,15 @@ export const MessagingChannelsTab: React.FC<MessagingChannelsTabProps> = ({
   const [geminiKeyInput, setGeminiKeyInput] = useState('');
   const [errorMsg, setErrorMsg] = useState('');
   const [successMsg, setSuccessMsg] = useState('');
+  const copyTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
 
   const loadAll = async () => {
     setLoading(true);
@@ -60,6 +69,9 @@ export const MessagingChannelsTab: React.FC<MessagingChannelsTabProps> = ({
       ? aiSettings.telegramBotUsername.replace(/^@/, '')
       : null;
     const popup = botUsername ? window.open('about:blank', '_blank') : null;
+    if (popup) {
+      popup.opener = null;
+    }
 
     try {
       const updated = await messagingChannelService.generateLinkingCode(
@@ -128,7 +140,10 @@ export const MessagingChannelsTab: React.FC<MessagingChannelsTabProps> = ({
     try {
       await navigator.clipboard.writeText(cmd);
       setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopied(false), 2000);
     } catch {
       alert('Não foi possível copiar automaticamente. Copie o comando manualmente.');
     }

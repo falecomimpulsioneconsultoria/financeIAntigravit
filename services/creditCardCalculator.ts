@@ -397,9 +397,36 @@ export const buildInstallmentSplits = (
     }));
   }
 
-  const participantInstallments = splitResult.participants.map((p) =>
-    splitInstallments(p.amount, n),
+  const participantCents: number[][] = splitResult.participants.map((p) =>
+    splitInstallments(p.amount, n).map((amt) => Math.round(amt * 100)),
   );
+
+  if (splitResult.format === 'MIXED') {
+    for (let idx = 0; idx < n; idx++) {
+      const targetCents = Math.round(installmentTotals[idx] * 100);
+      const thirdPartyCents = participantCents.reduce(
+        (acc, pCents) => acc + pCents[idx],
+        0,
+      );
+      if (thirdPartyCents > targetCents) {
+        let excess = thirdPartyCents - targetCents;
+        for (
+          let pIdx = participantCents.length - 1;
+          pIdx >= 0 && excess > 0;
+          pIdx--
+        ) {
+          const delta = Math.min(participantCents[pIdx][idx], excess);
+          if (delta > 0) {
+            participantCents[pIdx][idx] -= delta;
+            if (idx + 1 < n) {
+              participantCents[pIdx][idx + 1] += delta;
+            }
+            excess -= delta;
+          }
+        }
+      }
+    }
+  }
 
   return installmentTotals.map((instTotal, idx) => {
     const instParticipants: ComputedParticipantSplit[] = splitResult.participants.map(
@@ -407,7 +434,7 @@ export const buildInstallmentSplits = (
         contactId: p.contactId,
         splitMode: p.splitMode,
         splitValue: p.splitValue,
-        amount: participantInstallments[pIdx][idx],
+        amount: roundMoney(participantCents[pIdx][idx] / 100),
       }),
     );
 
@@ -433,10 +460,13 @@ export const buildInstallmentSplits = (
       };
     }
 
-    const thirdPartyAmount = roundMoney(
-      instParticipants.reduce((acc, p) => acc + p.amount, 0),
+    const targetCents = Math.round(instTotal * 100);
+    const thirdPartyCents = Math.min(
+      targetCents,
+      instParticipants.reduce((acc, p) => acc + Math.round(p.amount * 100), 0),
     );
-    const ownerAmount = roundMoney(Math.max(0, instTotal - thirdPartyAmount));
+    const thirdPartyAmount = roundMoney(thirdPartyCents / 100);
+    const ownerAmount = roundMoney(Math.max(0, (targetCents - thirdPartyCents) / 100));
 
     return {
       installmentIndex: idx,
@@ -556,14 +586,11 @@ export const calculateCardSummary = (
       const paidFromPayments = roundMoney(
         monthPayments.reduce((acc, p) => acc + Number(p.amount || 0), 0),
       );
-      const paidFromTx =
-        monthPayments.length === 0
-          ? roundMoney(
-              monthTxs
-                .filter((t) => t.status === 'PAID')
-                .reduce((acc, t) => acc + Number(t.amount || 0), 0),
-            )
-          : 0;
+      const paidFromTx = roundMoney(
+        monthTxs
+          .filter((t) => t.status === 'PAID')
+          .reduce((acc, t) => acc + Number(t.amount || 0), 0),
+      );
       const paidAmount = roundMoney(Math.max(paidFromPayments, paidFromTx));
       const remainingAmount = roundMoney(Math.max(0, totalAmount - paidAmount));
 

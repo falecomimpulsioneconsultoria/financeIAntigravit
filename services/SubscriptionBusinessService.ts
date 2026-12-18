@@ -1,31 +1,75 @@
-import { PlanInterval, User, PaymentStatus, WebhookPayload } from "../types";
-import { SubscriptionRepository } from "../repositories/SubscriptionRepository";
+import { PlanInterval, User, PaymentStatus } from "../types";
+import { addMonthsToTimestampISO } from "./dateUtils";
+
+function isValidCPF(digits: string): boolean {
+  if (digits.length !== 11 || /^(\d)\1{10}$/.test(digits)) return false;
+
+  let sum = 0;
+  for (let i = 0; i < 9; i++) {
+    sum += Number(digits[i]) * (10 - i);
+  }
+  let remainder = (sum * 10) % 11;
+  if (remainder === 10) remainder = 0;
+  if (remainder !== Number(digits[9])) return false;
+
+  sum = 0;
+  for (let i = 0; i < 10; i++) {
+    sum += Number(digits[i]) * (11 - i);
+  }
+  remainder = (sum * 10) % 11;
+  if (remainder === 10) remainder = 0;
+  return remainder === Number(digits[10]);
+}
+
+function isValidCNPJ(digits: string): boolean {
+  if (digits.length !== 14 || /^(\d)\1{13}$/.test(digits)) return false;
+
+  const weights1 = [5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+  let sum = 0;
+  for (let i = 0; i < 12; i++) {
+    sum += Number(digits[i]) * weights1[i];
+  }
+  let remainder = sum % 11;
+  const digit1 = remainder < 2 ? 0 : 11 - remainder;
+  if (digit1 !== Number(digits[12])) return false;
+
+  const weights2 = [6, 5, 4, 3, 2, 9, 8, 7, 6, 5, 4, 3, 2];
+  sum = 0;
+  for (let i = 0; i < 13; i++) {
+    sum += Number(digits[i]) * weights2[i];
+  }
+  remainder = sum % 11;
+  const digit2 = remainder < 2 ? 0 : 11 - remainder;
+  return digit2 === Number(digits[13]);
+}
 
 export const SubscriptionBusinessService = {
-  // 1. Validação de Documentos
+  // 1. Validação real de CPF / CNPJ (dígitos verificadores)
   validateDocument: (document: string, type: 'PERSONAL' | 'BUSINESS'): boolean => {
     const cleanDoc = document.replace(/\D/g, '');
-    if (type === 'PERSONAL') return cleanDoc.length === 11; // CPF
-    if (type === 'BUSINESS') return cleanDoc.length === 14; // CNPJ
+    if (type === 'PERSONAL') return isValidCPF(cleanDoc);
+    if (type === 'BUSINESS') return isValidCNPJ(cleanDoc);
     return false;
   },
 
   // 2. Cálculo de Vencimento
   calculateNextDue: (currentExpiration: string, interval: PlanInterval): string => {
-    const date = new Date(currentExpiration);
-    switch (interval) {
-      case 'MONTHLY': date.setMonth(date.getMonth() + 1); break;
-      case 'QUARTERLY': date.setMonth(date.getMonth() + 3); break;
-      case 'SEMESTER': date.setMonth(date.getMonth() + 6); break;
-      case 'ANNUAL': date.setFullYear(date.getFullYear() + 1); break;
-    }
-    return date.toISOString();
+    const monthsMap: Record<PlanInterval, number> = {
+      MONTHLY: 1,
+      QUARTERLY: 3,
+      SEMESTER: 6,
+      ANNUAL: 12,
+    };
+    return addMonthsToTimestampISO(currentExpiration, monthsMap[interval] || 1);
   },
 
-  // 3. Checagem de Status (Regras de Ouro)
-  determineUserStatus: (user: User): { status: PaymentStatus, daysOverdue: number } => {
+  // 3. Checagem de Status
+  determineUserStatus: (user: User): { status: PaymentStatus; daysOverdue: number } => {
     const now = new Date();
     const expiration = new Date(user.expirationDate);
+    if (!Number.isFinite(expiration.getTime())) {
+      return { status: user.paymentStatus || 'PENDING', daysOverdue: 0 };
+    }
     const diffTime = now.getTime() - expiration.getTime();
     const daysOverdue = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
 
@@ -33,38 +77,4 @@ export const SubscriptionBusinessService = {
     if (daysOverdue > 3) return { status: 'SUSPENDED', daysOverdue };
     return { status: 'OVERDUE', daysOverdue };
   },
-
-  // 4. Processamento de Webhook
-  processPaymentWebhook: async (payload: WebhookPayload, currentUser: User): Promise<User> => {
-    if (payload.event === 'PAYMENT_FAILED') {
-        const attempts = (currentUser.billingAttempts || 0) + 1;
-        return SubscriptionRepository.updateUserSubscriptionData(currentUser, { billingAttempts: attempts });
-    }
-
-    // Sucesso
-    const mockPlanInterval: PlanInterval = 'MONTHLY'; // Should come from plan details
-    const nextExpiration = SubscriptionBusinessService.calculateNextDue(currentUser.expirationDate, mockPlanInterval);
-
-    const updatedUser = await SubscriptionRepository.updateUserSubscriptionData(currentUser, {
-      paymentStatus: 'PAID',
-      expirationDate: nextExpiration,
-      billingAttempts: 0,
-      lastInvoiceId: payload.transactionId
-    });
-
-    // Generate and save invoice
-    const newInvoice = {
-        id: crypto.randomUUID(),
-        userId: currentUser.id,
-        amount: currentUser.subscriptionPrice || 0,
-        status: 'PAID' as const,
-        dueDate: currentUser.expirationDate,
-        paidAt: new Date().toISOString(),
-        referenceMonth: new Date().toLocaleDateString('pt-BR', { month: '2-digit', year: 'numeric' }),
-        pdfUrl: '#'
-    };
-    await SubscriptionRepository.saveInvoice(newInvoice);
-
-    return updatedUser;
-  }
 };

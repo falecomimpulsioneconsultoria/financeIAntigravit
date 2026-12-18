@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { Button } from './ui/Button';
 import { McpApiKey, mcpKeyService } from '../services/mcpKeyService';
 
@@ -11,9 +11,10 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
   const [loading, setLoading] = useState(true);
   const [creating, setCreating] = useState(false);
   const [newKeyName, setNewKeyName] = useState('');
-  const [newlyCreatedUrl, setNewlyCreatedUrl] = useState<string | null>(null);
-  const [copied, setCopied] = useState(false);
+  const [newlyCreatedKey, setNewlyCreatedKey] = useState<string | null>(null);
+  const [copiedField, setCopiedField] = useState<'url' | 'key' | 'header' | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+  const copyTimerRef = useRef<number | null>(null);
 
   const mcpBaseUrl =
     typeof window !== 'undefined'
@@ -40,11 +41,22 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
     loadKeys();
   }, [userId]);
 
-  const handleCopy = async (value: string) => {
+  useEffect(() => {
+    return () => {
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+    };
+  }, []);
+
+  const handleCopy = async (value: string, field: 'url' | 'key' | 'header') => {
     try {
       await navigator.clipboard.writeText(value);
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
+      setCopiedField(field);
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current);
+      }
+      copyTimerRef.current = window.setTimeout(() => setCopiedField(null), 2000);
     } catch {
       alert('Não foi possível copiar automaticamente. Selecione e copie manualmente.');
     }
@@ -60,10 +72,10 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
         newKeyName || 'Minha IA (MCP)',
       );
       setKeys((prev) => [key, ...prev]);
-      setNewlyCreatedUrl(`${mcpBaseUrl}?api_key=${plaintextKey}`);
+      setNewlyCreatedKey(plaintextKey);
       setNewKeyName('');
     } catch (err: any) {
-      setErrorMsg(err?.message || 'Erro ao gerar link de conexão MCP.');
+      setErrorMsg(err?.message || 'Erro ao gerar chave de conexão MCP.');
     } finally {
       setCreating(false);
     }
@@ -131,26 +143,25 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
         <ol className="space-y-2 text-sm text-slate-600 list-decimal list-inside">
           <li>
             Dê um nome abaixo (ex: <em>Gemini</em>) e clique em{' '}
-            <strong className="text-slate-800">Gerar Link de Conexão</strong>.
-          </li>
-          <li>
-            Clique em <strong className="text-slate-800">Copiar Link</strong> — ele já vem completo
-            com sua chave pessoal embutida.
+            <strong className="text-slate-800">Gerar Chave de Conexão</strong>.
           </li>
           <li>
             Abra o aplicativo da sua Inteligência Artificial (como Gemini, Claude, ChatGPT ou
-            Cursor) e procure a opção de adicionar um{' '}
-            <strong className="text-slate-800">Servidor MCP</strong> (geralmente em{' '}
-            <em>Configurações</em>, <em>Integrações</em> ou <em>Conectores</em>).
+            Cursor) e adicione um <strong className="text-slate-800">Servidor MCP</strong>{' '}
+            informando a URL <code className="px-1.5 py-0.5 bg-white rounded border border-slate-200 text-xs">{mcpBaseUrl}</code>.
           </li>
           <li>
-            Cole o <strong className="text-slate-800">link completo</strong> no campo de URL do
-            servidor e salve.
+            Configure o cabeçalho HTTP{' '}
+            <code className="px-1.5 py-0.5 bg-white rounded border border-slate-200 text-xs">
+              Authorization: Bearer &lt;sua_chave&gt;
+            </code>{' '}
+            (ou <code className="px-1.5 py-0.5 bg-white rounded border border-slate-200 text-xs">x-api-key</code>).
+            Por segurança, nunca envie sua chave na URL.
           </li>
         </ol>
       </div>
 
-      {/* Create Connection Link Form */}
+      {/* Create Connection Key Form */}
       <form
         onSubmit={handleCreateKey}
         className="p-5 bg-white rounded-xl border border-gray-200 space-y-3"
@@ -167,44 +178,86 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
             className="flex-1 px-4 py-2.5 border border-gray-300 rounded-xl text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
           />
           <Button type="submit" disabled={creating}>
-            {creating ? 'Gerando...' : 'Gerar Link de Conexão'}
+            {creating ? 'Gerando...' : 'Gerar Chave de Conexão'}
           </Button>
         </div>
       </form>
 
-      {/* Newly Created Connection URL (single item, shown once) */}
-      {newlyCreatedUrl && (
+      {/* Newly Created Connection Key (shown once) */}
+      {newlyCreatedKey && (
         <div className="p-5 bg-emerald-50 border border-emerald-200 rounded-xl space-y-3">
           <div className="flex items-start justify-between gap-3">
             <div>
               <h4 className="text-sm font-bold text-emerald-900">
-                Link de conexão gerado! Copie e cole na sua IA agora.
+                Chave de conexão gerada! Copie e configure na sua IA agora.
               </h4>
               <p className="text-xs text-emerald-800 mt-0.5">
-                Por segurança, este link completo é exibido apenas uma vez. Se perder, basta gerar
-                outro.
+                Por segurança, esta chave é exibida apenas uma vez e deve ser enviada exclusivamente via cabeçalho HTTP. Se perder, basta gerar outra.
               </p>
             </div>
             <button
               type="button"
-              onClick={() => setNewlyCreatedUrl(null)}
+              onClick={() => setNewlyCreatedKey(null)}
               className="text-xs text-emerald-700 hover:text-emerald-900 font-medium"
             >
               Fechar
             </button>
           </div>
 
-          <div className="flex items-center gap-2">
-            <code className="flex-1 px-3 py-2.5 bg-white border border-emerald-200 rounded-lg text-xs font-mono text-gray-800 break-all">
-              {newlyCreatedUrl}
-            </code>
-            <button
-              type="button"
-              onClick={() => handleCopy(newlyCreatedUrl)}
-              className="px-4 py-2.5 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition-colors flex-shrink-0"
-            >
-              {copied ? 'Copiado!' : 'Copiar Link'}
-            </button>
+          <div className="space-y-2">
+            <div>
+              <span className="block text-xs font-semibold text-emerald-900 mb-1">
+                URL do Servidor MCP
+              </span>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 px-3 py-2 bg-white border border-emerald-200 rounded-lg text-xs font-mono text-gray-800 break-all">
+                  {mcpBaseUrl}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => handleCopy(mcpBaseUrl, 'url')}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition-colors flex-shrink-0"
+                >
+                  {copiedField === 'url' ? 'Copiado!' : 'Copiar URL'}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <span className="block text-xs font-semibold text-emerald-900 mb-1">
+                Chave Pessoal (Bearer Token)
+              </span>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 px-3 py-2 bg-white border border-emerald-200 rounded-lg text-xs font-mono text-gray-800 break-all">
+                  {newlyCreatedKey}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => handleCopy(newlyCreatedKey, 'key')}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition-colors flex-shrink-0"
+                >
+                  {copiedField === 'key' ? 'Copiada!' : 'Copiar Chave'}
+                </button>
+              </div>
+            </div>
+
+            <div>
+              <span className="block text-xs font-semibold text-emerald-900 mb-1">
+                Cabeçalho HTTP (Authorization)
+              </span>
+              <div className="flex items-center gap-2">
+                <code className="flex-1 px-3 py-2 bg-white border border-emerald-200 rounded-lg text-xs font-mono text-gray-800 break-all">
+                  {`Authorization: Bearer ${newlyCreatedKey}`}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => handleCopy(`Authorization: Bearer ${newlyCreatedKey}`, 'header')}
+                  className="px-4 py-2 text-xs font-semibold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 transition-colors flex-shrink-0"
+                >
+                  {copiedField === 'header' ? 'Copiado!' : 'Copiar Header'}
+                </button>
+              </div>
+            </div>
           </div>
         </div>
       )}
@@ -216,7 +269,7 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
           <p className="text-sm text-gray-500">Carregando conexões...</p>
         ) : keys.length === 0 ? (
           <div className="p-6 text-center bg-gray-50 rounded-xl border border-dashed border-gray-200 text-sm text-gray-500">
-            Nenhuma conexão gerada ainda. Clique em <strong>Gerar Link de Conexão</strong> acima
+            Nenhuma conexão gerada ainda. Clique em <strong>Gerar Chave de Conexão</strong> acima
             para conectar sua IA.
           </div>
         ) : (

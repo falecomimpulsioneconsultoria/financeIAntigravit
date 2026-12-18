@@ -78,13 +78,17 @@ export function registerPaymentMethodTools(
 
       try {
         const ctx = await db.getContext(userId);
-        const { error } = await ctx.client
+        const { data: deletedRows, error } = await ctx.client
           .from('payment_methods')
           .delete()
           .eq('id', id)
-          .eq('user_id', ctx.userId);
+          .eq('user_id', ctx.userId)
+          .select('id');
 
         if (error) return errorResponse(error.message, 'SUPABASE_ERROR');
+        if (!deletedRows || deletedRows.length === 0) {
+          return errorResponse('Forma de pagamento não encontrada.', 'NOT_FOUND');
+        }
         return okResponse({ deletedId: id }, 'Forma de pagamento excluída com sucesso.');
       } catch (err) {
         return errorResponse(err);

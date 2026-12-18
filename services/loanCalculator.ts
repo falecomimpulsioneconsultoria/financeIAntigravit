@@ -14,8 +14,9 @@ export const getTodayISO = (): string => {
 };
 
 const parseISODateUTC = (dateStr: string): Date => {
-  const [y, m, d] = dateStr.split('-').map(Number);
-  return new Date(Date.UTC(y, (m || 1) - 1, d || 1));
+  const clean = (dateStr || '').trim().split('T')[0];
+  const [y, m, d] = clean.split('-').map(Number);
+  return new Date(Date.UTC(y || 1970, (m || 1) - 1, d || 1));
 };
 
 export const addDaysISO = (dateStr: string, days: number): string => {

@@ -8,6 +8,8 @@ import { Button } from './ui/Button';
 import { MonthSelector } from './ui/MonthSelector';
 import { AIAnalysisCard } from './AIAnalysisCard';
 import { AssetReportView } from './assets/AssetReportView';
+import { formatLocalDateISO, getLocalTodayISO, getMonthRangeISO } from '../services/dateUtils';
+import { getCategoryColorClasses } from '../services/uiUtils';
 
 interface ReportsProps {
     transactions: Transaction[];
@@ -101,16 +103,19 @@ export const Reports: React.FC<ReportsProps> = ({ transactions, categories, user
     const [categoryViewType, setCategoryViewType] = useState<TransactionType>('EXPENSE');
 
     const [filterStart, setFilterStart] = useState(() => {
-        const d = new Date(selectedDate); return new Date(d.getFullYear(), d.getMonth(), 1).toISOString().split('T')[0];
+        const d = new Date(selectedDate);
+        return getMonthRangeISO(d.getFullYear(), d.getMonth()).start;
     });
     const [filterEnd, setFilterEnd] = useState(() => {
-        const d = new Date(selectedDate); return new Date(d.getFullYear(), d.getMonth() + 1, 0).toISOString().split('T')[0];
+        const d = new Date(selectedDate);
+        return getMonthRangeISO(d.getFullYear(), d.getMonth()).end;
     });
 
     const handleMonthChange = (newDate: Date) => {
         setSelectedDate(newDate);
-        setFilterStart(new Date(newDate.getFullYear(), newDate.getMonth(), 1).toISOString().split('T')[0]);
-        setFilterEnd(new Date(newDate.getFullYear(), newDate.getMonth() + 1, 0).toISOString().split('T')[0]);
+        const { start, end } = getMonthRangeISO(newDate.getFullYear(), newDate.getMonth());
+        setFilterStart(start);
+        setFilterEnd(end);
         setAiAnalysis(null);
     };
 
@@ -135,9 +140,17 @@ export const Reports: React.FC<ReportsProps> = ({ transactions, categories, user
         // @ts-ignore
         if (window.html2pdf) {
             // @ts-ignore
-            window.html2pdf().set(opt).from(element).save().then(() => {
-                setIsExporting(false);
-            });
+            window.html2pdf()
+                .set(opt)
+                .from(element)
+                .save()
+                .catch((err: unknown) => {
+                    console.error('Erro ao exportar PDF do relatório:', err);
+                    alert('Não foi possível gerar o PDF. Tente novamente.');
+                })
+                .finally(() => {
+                    setIsExporting(false);
+                });
         } else {
             alert("Biblioteca de PDF não carregada. Tente recarregar a página.");
             setIsExporting(false);
@@ -188,7 +201,7 @@ export const Reports: React.FC<ReportsProps> = ({ transactions, categories, user
         const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)) + 1;
 
         const today = new Date();
-        const todayStr = today.toISOString().split('T')[0];
+        const todayStr = getLocalTodayISO();
         let daysPassed = diffDays;
 
         if (todayStr >= filterStart && todayStr <= filterEnd) {
@@ -215,7 +228,7 @@ export const Reports: React.FC<ReportsProps> = ({ transactions, categories, user
         for (let i = 0; i < diffDays; i++) {
             const currentDate = new Date(start);
             currentDate.setDate(start.getDate() + i);
-            const dateStr = currentDate.toISOString().split('T')[0];
+            const dateStr = formatLocalDateISO(currentDate);
 
             const dayTxs = activeTransactions.filter(t => {
                 const tDate = effectiveBasis === 'CASH' ? t.paymentDate : t.date;
@@ -410,8 +423,8 @@ export const Reports: React.FC<ReportsProps> = ({ transactions, categories, user
                                     <div className={`cursor-pointer transition-opacity ${hasChildren ? 'hover:opacity-80' : ''}`} onClick={() => hasChildren && toggleBreakdown(parent.id)}>
                                         <div className="flex items-center justify-between mb-1">
                                             <div className="flex items-center gap-3">
-                                                <div className={`w-8 h-8 rounded-lg bg-${parent.color}-100 text-${parent.color}-600 flex items-center justify-center shrink-0`}>
-                                                    <span className="font-bold text-sm">{parent.name.charAt(0).toUpperCase()}</span>
+                                                <div className={`w-8 h-8 rounded-lg ${getCategoryColorClasses(parent.color).badgeClass} flex items-center justify-center shrink-0`}>
+                                                    <span className="font-bold text-sm">{(parent.name || '?').charAt(0).toUpperCase()}</span>
                                                 </div>
                                                 <div className="flex items-center gap-2">
                                                     <p className="text-sm font-bold text-gray-800">{parent.name}</p>

@@ -1,56 +1,41 @@
+-- =====================================================
+-- SCRIPT SINCRONIZADO COM A MIGRATION OFICIAL:
+-- supabase/migrations/20261218_security_hardening_rls_rpcs.sql
+-- =====================================================
 
--- HOTFIX: CORREÇÃO DE RECURSÃO INFINITA NO RLS (Erro de Login)
--- Execute este script no SQL Editor do Supabase para corrigir o problema de login do Admin.
-
--- 1. Criar função auxiliar com 'security definer' para quebrar a recursão
 CREATE OR REPLACE FUNCTION public.is_admin()
-RETURNS boolean AS $$
+RETURNS boolean
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, pg_catalog
+AS $$
 BEGIN
-  RETURN (
-    SELECT role = 'ADMIN'
-    FROM public.profiles
-    WHERE id = auth.uid()
+  RETURN COALESCE(
+    (
+      SELECT role IN ('ADMIN', 'SUPER_ADMIN') AND COALESCE(is_active, false) = true
+      FROM public.profiles
+      WHERE id = auth.uid()
+    ),
+    false
   );
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$;
 
--- 2. Limpar políticas antigas problemáticas que causam recursão
+REVOKE ALL ON FUNCTION public.is_admin() FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.is_admin() TO authenticated, service_role;
+
 DROP POLICY IF EXISTS "Admins can view all profiles" ON public.profiles;
-DROP POLICY IF EXISTS "Admins can update all profiles" ON public.profiles;
-DROP POLICY IF EXISTS "Admins can view all accounts" ON public.accounts;
-DROP POLICY IF EXISTS "Admins can view all categories" ON public.categories;
-DROP POLICY IF EXISTS "Admins can view all payment methods" ON public.payment_methods;
-DROP POLICY IF EXISTS "Admins can view all transactions" ON public.transactions;
-
--- 3. Recriar as políticas usando a nova função segura
--- PROFILES
 CREATE POLICY "Admins can view all profiles" ON public.profiles
-FOR SELECT USING (public.is_admin());
+  FOR SELECT TO authenticated USING (public.is_admin());
 
+DROP POLICY IF EXISTS "Admins can update all profiles" ON public.profiles;
 CREATE POLICY "Admins can update all profiles" ON public.profiles
-FOR UPDATE USING (public.is_admin());
+  FOR UPDATE TO authenticated USING (public.is_admin()) WITH CHECK (public.is_admin());
 
--- ACCOUNTS
-CREATE POLICY "Admins can view all accounts" ON public.accounts
-FOR SELECT USING (public.is_admin());
-
--- CATEGORIES
-CREATE POLICY "Admins can view all categories" ON public.categories
-FOR SELECT USING (public.is_admin());
-
--- PAYMENT METHODS
-CREATE POLICY "Admins can view all payment methods" ON public.payment_methods
-FOR SELECT USING (public.is_admin());
-
--- TRANSACTIONS
-CREATE POLICY "Admins can view all transactions" ON public.transactions
-FOR SELECT USING (public.is_admin());
-
--- 4. Garantir que a política padrão "Users can view own profile" ainda existe
 DROP POLICY IF EXISTS "Users can view own profile" ON public.profiles;
-CREATE POLICY "Users can view own profile" ON public.profiles 
-FOR SELECT USING (auth.uid() = id);
+CREATE POLICY "Users can view own profile" ON public.profiles
+  FOR SELECT TO authenticated USING (auth.uid() = id);
 
 DROP POLICY IF EXISTS "Users can update own profile" ON public.profiles;
-CREATE POLICY "Users can update own profile" ON public.profiles 
-FOR UPDATE USING (auth.uid() = id);
+CREATE POLICY "Users can update own profile" ON public.profiles
+  FOR UPDATE TO authenticated USING (auth.uid() = id) WITH CHECK (auth.uid() = id);

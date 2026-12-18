@@ -15,7 +15,7 @@ import type {
   CreditCardInvoicePayment,
 } from '../types.js';
 import { fetchUserLoans } from './loans.js';
-import { mapDbTransactionToDomain } from './transactions.js';
+import { fetchAllUserTransactions, mapDbTransactionToDomain } from './transactions.js';
 import { errorResponse, okResponse } from '../utils.js';
 
 export interface AlertItem {
@@ -47,11 +47,11 @@ export async function buildNotificationsReport(
   const futureLimit = addDaysISO(referenceDate, daysAhead);
   const currentMonthPrefix = referenceDate.slice(0, 7);
 
-  const [accountsRes, categoriesRes, txRes, loans, cardsRes, cardPaysRes] =
+  const [accountsRes, categoriesRes, transactions, loans, cardsRes, cardPaysRes] =
     await Promise.all([
       ctx.client.from('accounts').select('*').eq('user_id', ctx.userId),
       ctx.client.from('categories').select('*').eq('user_id', ctx.userId),
-      ctx.client.from('transactions').select('*').eq('user_id', ctx.userId),
+      fetchAllUserTransactions(ctx),
       fetchUserLoans(ctx),
       ctx.client.from('credit_cards').select('*').eq('user_id', ctx.userId),
       ctx.client
@@ -62,7 +62,6 @@ export async function buildNotificationsReport(
 
   if (accountsRes.error) throw new Error(accountsRes.error.message);
   if (categoriesRes.error) throw new Error(categoriesRes.error.message);
-  if (txRes.error) throw new Error(txRes.error.message);
   if (cardsRes.error) throw new Error(cardsRes.error.message);
   if (cardPaysRes.error) throw new Error(cardPaysRes.error.message);
 
@@ -83,7 +82,6 @@ export async function buildNotificationsReport(
     }
   }
 
-  const transactions = txRes.data || [];
   for (const t of transactions as any[]) {
     if (t.status !== 'PENDING') continue;
     if (t.parent_id || t.is_card_invoice_payment) continue;
@@ -278,18 +276,12 @@ export async function buildFinancialSummary(
   startDate?: string,
   endDate?: string,
 ) {
-  const [accountsRes, txRes] = await Promise.all([
+  const [accountsRes, transactions] = await Promise.all([
     ctx.client.from('accounts').select('id, name, balance, type').eq('user_id', ctx.userId),
-    (() => {
-      let q = ctx.client.from('transactions').select('*').eq('user_id', ctx.userId);
-      if (startDate) q = q.gte('date', startDate);
-      if (endDate) q = q.lte('date', endDate);
-      return q;
-    })(),
+    fetchAllUserTransactions(ctx, { startDate, endDate }),
   ]);
 
   if (accountsRes.error) throw new Error(accountsRes.error.message);
-  if (txRes.error) throw new Error(txRes.error.message);
 
   const accounts = accountsRes.data || [];
   const totalBalance = roundMoney(
@@ -301,7 +293,7 @@ export async function buildFinancialSummary(
   let pendingIncome = 0;
   let pendingExpense = 0;
 
-  for (const t of (txRes.data || []) as any[]) {
+  for (const t of transactions as any[]) {
     if (t.parent_id || t.is_card_invoice_payment) continue;
     const amt = Number(t.amount || 0);
     if (t.type === 'INCOME') {
@@ -313,11 +305,14 @@ export async function buildFinancialSummary(
     }
   }
 
+  const isHistoricalPeriod = Boolean(endDate && endDate < getTodayISO());
+
   return {
     period: { startDate: startDate || 'ALL', endDate: endDate || 'ALL' },
+    isHistoricalPeriod,
     totalBalance,
     accountsCount: accounts.length,
-    transactionsCount: (txRes.data || []).length,
+    transactionsCount: transactions.length,
     realized: {
       income: roundMoney(paidIncome),
       expense: roundMoney(paidExpense),
@@ -328,7 +323,15 @@ export async function buildFinancialSummary(
       expense: roundMoney(pendingExpense),
       net: roundMoney(pendingIncome - pendingExpense),
     },
-    projectedBalance: roundMoney(totalBalance + pendingIncome - pendingExpense),
+    projectedBalance: isHistoricalPeriod
+      ? null
+      : roundMoney(totalBalance + pendingIncome - pendingExpense),
+    ...(isHistoricalPeriod
+      ? {
+          projectedBalanceNote:
+            'Projeção indisponível para períodos históricos encerrados (endDate anterior à data atual).',
+        }
+      : {}),
   };
 }
 

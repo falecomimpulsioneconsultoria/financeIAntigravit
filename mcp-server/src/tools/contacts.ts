@@ -4,7 +4,7 @@ import type { FinancesSupabaseManager, SupabaseContext } from '../supabase.js';
 import { CONTACT_LABELS, type Contact } from '../types.js';
 import { calculateContactBalances } from '../creditCardCalculator.js';
 import { getTodayISO, roundMoney } from '../loanCalculator.js';
-import { mapDbTransactionToDomain } from './transactions.js';
+import { fetchAllUserTransactions, mapDbTransactionToDomain } from './transactions.js';
 import {
   errorResponse,
   okResponse,
@@ -20,18 +20,28 @@ async function checkContactDuplicate(
   fields: { cpfCnpj?: string | null; email?: string | null; phone?: string | null },
   excludeId?: string,
 ): Promise<string | null> {
-  const checks: Array<{ field: string; column: string; value: string }> = [];
-
   if (fields.cpfCnpj?.trim()) {
     const cleaned = fields.cpfCnpj.replace(/\D/g, '');
     if (cleaned) {
-      checks.push({
-        field: 'CPF/CNPJ',
-        column: 'cpf_cnpj',
-        value: fields.cpfCnpj.trim(),
-      });
+      let cpfQuery = ctx.client
+        .from('contacts')
+        .select('id, cpf_cnpj')
+        .eq('user_id', ctx.userId)
+        .not('cpf_cnpj', 'is', null);
+
+      if (excludeId) cpfQuery = cpfQuery.neq('id', excludeId);
+
+      const { data: cpfRows, error: cpfErr } = await cpfQuery;
+      if (cpfErr) throw new Error(cpfErr.message);
+      const hasCpfDup = (cpfRows || []).some(
+        (row: any) => String(row.cpf_cnpj || '').replace(/\D/g, '') === cleaned,
+      );
+      if (hasCpfDup) return 'CPF/CNPJ';
     }
   }
+
+  const checks: Array<{ field: string; column: string; value: string }> = [];
+
   if (fields.email?.trim()) {
     checks.push({
       field: 'E-mail',
@@ -56,7 +66,8 @@ async function checkContactDuplicate(
 
     if (excludeId) query = query.neq('id', excludeId);
 
-    const { data } = await query.limit(1);
+    const { data, error } = await query.limit(1);
+    if (error) throw new Error(error.message);
     if (data && data.length > 0) return check.field;
   }
 
@@ -111,7 +122,7 @@ export async function buildContactBalancesReport(
   },
 ) {
   const refDate = options?.referenceDate || getTodayISO();
-  const [contactsRes, txRes] = await Promise.all([
+  const [contactsRes, rawTransactions] = await Promise.all([
     (() => {
       let q = ctx.client
         .from('contacts')
@@ -121,18 +132,13 @@ export async function buildContactBalancesReport(
       if (options?.contactId) q = q.eq('id', options.contactId);
       return q;
     })(),
-    ctx.client
-      .from('transactions')
-      .select('*')
-      .eq('user_id', ctx.userId)
-      .not('contact_id', 'is', null),
+    fetchAllUserTransactions(ctx, { onlyWithContact: true }),
   ]);
 
   if (contactsRes.error) throw new Error(contactsRes.error.message);
-  if (txRes.error) throw new Error(txRes.error.message);
 
   const contacts = (contactsRes.data || []).map(mapContactDomain);
-  const transactions = (txRes.data || []).map(mapDbTransactionToDomain);
+  const transactions = rawTransactions.map(mapDbTransactionToDomain);
   const balanceMap = calculateContactBalances(contacts, transactions, refDate);
 
   const includeItems =
@@ -407,13 +413,17 @@ export function registerContactTools(
 
       try {
         const ctx = await db.getContext(userId);
-        const { error } = await ctx.client
+        const { data: deletedRows, error } = await ctx.client
           .from('contacts')
           .delete()
           .eq('id', id)
-          .eq('user_id', ctx.userId);
+          .eq('user_id', ctx.userId)
+          .select('id');
 
         if (error) return errorResponse(error.message, 'SUPABASE_ERROR');
+        if (!deletedRows || deletedRows.length === 0) {
+          return errorResponse('Contato não encontrado.', 'NOT_FOUND');
+        }
         return okResponse({ deletedId: id }, 'Contato excluído com sucesso.');
       } catch (err) {
         return errorResponse(err);

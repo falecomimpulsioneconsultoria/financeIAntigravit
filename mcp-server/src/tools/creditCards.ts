@@ -19,7 +19,7 @@ import {
   computePurchaseSplit,
 } from '../creditCardCalculator.js';
 import { getTodayISO, roundMoney } from '../loanCalculator.js';
-import { mapDbTransactionToDomain, mapTransaction } from './transactions.js';
+import { fetchAllUserTransactions, mapDbTransactionToDomain, mapTransaction } from './transactions.js';
 import {
   errorResponse,
   okResponse,
@@ -69,7 +69,7 @@ export async function fetchUserCreditCardsData(ctx: SupabaseContext): Promise<{
   invoicePayments: CreditCardInvoicePayment[];
   transactions: Transaction[];
 }> {
-  const [cardsRes, paymentsRes, txRes] = await Promise.all([
+  const [cardsRes, paymentsRes, rawTransactions] = await Promise.all([
     ctx.client
       .from('credit_cards')
       .select('*')
@@ -81,17 +81,16 @@ export async function fetchUserCreditCardsData(ctx: SupabaseContext): Promise<{
       .eq('user_id', ctx.userId)
       .order('payment_date', { ascending: false })
       .order('created_at', { ascending: false }),
-    ctx.client.from('transactions').select('*').eq('user_id', ctx.userId),
+    fetchAllUserTransactions(ctx),
   ]);
 
   if (cardsRes.error) throw new Error(cardsRes.error.message);
   if (paymentsRes.error) throw new Error(paymentsRes.error.message);
-  if (txRes.error) throw new Error(txRes.error.message);
 
   return {
     cards: (cardsRes.data || []).map(mapCreditCardRow),
     invoicePayments: (paymentsRes.data || []).map(mapInvoicePaymentRow),
-    transactions: (txRes.data || []).map(mapDbTransactionToDomain),
+    transactions: rawTransactions.map(mapDbTransactionToDomain),
   };
 }
 
@@ -253,7 +252,8 @@ export function registerCreditCardTools(
             .eq('user_id', ctx.userId)
             .in('source_transaction_id', txIds);
 
-          if (!splitErr && splitRows) {
+          if (splitErr) return errorResponse(splitErr.message, 'SUPABASE_ERROR');
+          if (splitRows) {
             splits = splitRows.map((s: any) => ({
               id: s.id,
               sourceTransactionId: s.source_transaction_id,
@@ -434,13 +434,17 @@ export function registerCreditCardTools(
 
       try {
         const ctx = await db.getContext(userId);
-        const { error } = await ctx.client
+        const { data: deletedRows, error } = await ctx.client
           .from('credit_cards')
           .delete()
           .eq('id', id)
-          .eq('user_id', ctx.userId);
+          .eq('user_id', ctx.userId)
+          .select('id');
 
         if (error) return errorResponse(error.message, 'SUPABASE_ERROR');
+        if (!deletedRows || deletedRows.length === 0) {
+          return errorResponse('Cartão de crédito não encontrado.', 'NOT_FOUND');
+        }
         return okResponse({ deletedId: id }, 'Cartão de crédito excluído com sucesso.');
       } catch (err) {
         return errorResponse(err);
@@ -855,6 +859,9 @@ export function registerCreditCardTools(
             .is('parent_id', null),
         ]);
 
+        if (paymentsRes.error) return errorResponse(paymentsRes.error.message, 'SUPABASE_ERROR');
+        if (invoiceTxRes.error) return errorResponse(invoiceTxRes.error.message, 'SUPABASE_ERROR');
+
         const totalPaid = roundMoney(
           (paymentsRes.data || []).reduce(
             (acc: number, p: any) => acc + Number(p.amount || 0),
@@ -873,7 +880,7 @@ export function registerCreditCardTools(
             .map((t: any) => t.id);
 
           if (pendingIds.length > 0) {
-            await ctx.client
+            const { error: settleErr } = await ctx.client
               .from('transactions')
               .update({
                 status: 'PAID',
@@ -881,6 +888,7 @@ export function registerCreditCardTools(
               })
               .in('id', pendingIds)
               .eq('user_id', ctx.userId);
+            if (settleErr) return errorResponse(settleErr.message, 'SUPABASE_ERROR');
             settledItemsCount = pendingIds.length;
           }
         }
@@ -945,11 +953,15 @@ export function registerCreditCardTools(
         if (delPayErr) return errorResponse(delPayErr.message, 'SUPABASE_ERROR');
 
         if (payment.transactionId) {
-          await ctx.client
+          const { error: delTxErr } = await ctx.client
             .from('transactions')
             .delete()
             .eq('id', payment.transactionId)
             .eq('user_id', ctx.userId);
+          if (delTxErr) {
+            await ctx.client.from('credit_card_invoice_payments').insert([payRow]);
+            return errorResponse(delTxErr.message, 'SUPABASE_ERROR');
+          }
         }
 
         const [paymentsRes, invoiceTxRes] = await Promise.all([
@@ -971,6 +983,9 @@ export function registerCreditCardTools(
             .is('parent_id', null),
         ]);
 
+        if (paymentsRes.error) return errorResponse(paymentsRes.error.message, 'SUPABASE_ERROR');
+        if (invoiceTxRes.error) return errorResponse(invoiceTxRes.error.message, 'SUPABASE_ERROR');
+
         const remainingPaid = roundMoney(
           (paymentsRes.data || []).reduce(
             (acc: number, p: any) => acc + Number(p.amount || 0),
@@ -989,7 +1004,7 @@ export function registerCreditCardTools(
             .map((t: any) => t.id);
 
           if (paidIds.length > 0) {
-            await ctx.client
+            const { error: reopenErr } = await ctx.client
               .from('transactions')
               .update({
                 status: 'PENDING',
@@ -997,6 +1012,7 @@ export function registerCreditCardTools(
               })
               .in('id', paidIds)
               .eq('user_id', ctx.userId);
+            if (reopenErr) return errorResponse(reopenErr.message, 'SUPABASE_ERROR');
             reopenedItemsCount = paidIds.length;
           }
         }

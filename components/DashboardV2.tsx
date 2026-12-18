@@ -2,6 +2,7 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { FinancialSummary, Transaction, Account, Category, User } from '../types';
 import { ResponsiveContainer, ComposedChart, Line, Bar, XAxis, YAxis, Tooltip, CartesianGrid, ReferenceLine, Cell } from 'recharts';
+import { getLocalTodayISO, getMonthRangeISO } from '../services/dateUtils';
 
 interface DashboardV2Props {
   summary: FinancialSummary;
@@ -23,6 +24,22 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
   const [top15Filter, setTop15Filter] = useState<'ALL' | 'INCOME' | 'EXPENSE'>('ALL');
   const [selectedCalendarDay, setSelectedCalendarDay] = useState<number | null>(new Date().getDate());
   const [showValues, setShowValues] = useState<boolean>(true); // Privacy Toggle State
+  const [cashFlowMode, setCashFlowMode] = useState<'FORECAST' | 'REALIZED'>('FORECAST');
+
+  const availableYears = useMemo(() => {
+    const currentYear = new Date().getFullYear();
+    const years = new Set<number>();
+    for (let y = currentYear - 2; y <= currentYear + 3; y++) {
+      years.add(y);
+    }
+    transactions.forEach((t) => {
+      const yr = Number((t.date || '').slice(0, 4));
+      if (Number.isInteger(yr) && yr >= 2000 && yr <= 2100) {
+        years.add(yr);
+      }
+    });
+    return Array.from(years).sort((a, b) => a - b);
+  }, [transactions]);
 
   // Reset or set selected day when month/year changes
   useEffect(() => {
@@ -35,10 +52,8 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
   }, [selectedMonth, selectedYear]);
   
   // Calculate Start/End dates based on selection
-  const { startDate, endDate } = useMemo(() => {
-    const start = new Date(selectedYear, selectedMonth, 1).toISOString().split('T')[0];
-    const end = new Date(selectedYear, selectedMonth + 1, 0).toISOString().split('T')[0];
-    return { startDate: start, endDate: end };
+  const { start: startDate, end: endDate } = useMemo(() => {
+    return getMonthRangeISO(selectedYear, selectedMonth);
   }, [selectedMonth, selectedYear]);
 
   // --- DATA COMPUTATION (Duplicated logic from Dashboard V1 mostly, but adapted for specific widgets) ---
@@ -58,7 +73,7 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
   }, [transactions]);
 
   // Top 15 Analysis
-  const topTransactions = useMemo(() => {
+  const { items: topTransactions, baseTotal: top15BaseTotal } = useMemo(() => {
       const map = new Map<string, { description: string, amount: number, type: 'INCOME' | 'EXPENSE' | 'TRANSFER' }>();
 
       transactions.forEach(t => {
@@ -88,15 +103,18 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
           }
       });
 
-      return Array.from(map.values())
+      const allEntries = Array.from(map.values());
+      const baseTotal = allEntries.reduce((acc, item) => acc + item.amount, 0);
+      const items = allEntries
           .sort((a, b) => b.amount - a.amount)
           .slice(0, 15);
+      return { items, baseTotal };
   }, [transactions, startDate, endDate, top15Filter, childrenMap]);
 
   // Today's summary
-  const todayStr = new Date().toISOString().split('T')[0];
+  const todayStr = getLocalTodayISO();
   const { toReceiveToday, toPayToday, overdueReceivables, overduePayables } = useMemo(() => {
-    const today = new Date().toISOString().split('T')[0];
+    const today = getLocalTodayISO();
     
     let receive = 0;
     let pay = 0;
@@ -194,9 +212,13 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
            const isChild = !!t.parentId;
            const children = childrenMap.get(t.id) || [];
            const hasChildren = children.length > 0;
+           const effectiveDate = cashFlowMode === 'REALIZED'
+             ? (t.paymentDate || t.date || '').split('T')[0]
+             : (t.date || '').split('T')[0];
 
            if (isChild) {
-               if (t.date === dateKey) {
+               if (cashFlowMode === 'REALIZED' && t.status !== 'PAID') return;
+               if (effectiveDate === dateKey) {
                    if (t.type === 'INCOME') dailyIncome += t.amount;
                    else if (t.type === 'EXPENSE' && !t.isCardInvoicePayment) dailyExpense += t.amount;
                }
@@ -204,7 +226,7 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
            }
 
            if (hasChildren) {
-               if (t.date === dateKey) {
+               if (cashFlowMode === 'FORECAST' && effectiveDate === dateKey) {
                    const totalPaidChildren = children.reduce((s, c) => s + (c.status === 'PAID' ? c.amount : 0), 0);
                    const remaining = Math.max(0, t.amount - totalPaidChildren);
                    if (t.status === 'PENDING') {
@@ -215,8 +237,11 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
                return;
            }
 
-           if (t.date === dateKey) {
-               if (t.status === 'PENDING' || t.status === 'PAID') {
+           if (effectiveDate === dateKey) {
+               const statusMatches = cashFlowMode === 'REALIZED'
+                 ? t.status === 'PAID'
+                 : (t.status === 'PENDING' || t.status === 'PAID');
+               if (statusMatches) {
                    if (t.type === 'INCOME') dailyIncome += t.amount;
                    else if (t.type === 'EXPENSE' && !t.isCardInvoicePayment) dailyExpense += t.amount;
                }
@@ -235,7 +260,7 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
         });
     }
     return data;
-  }, [transactions, selectedMonth, selectedYear, childrenMap]);
+  }, [transactions, selectedMonth, selectedYear, childrenMap, cashFlowMode]);
 
 
   return (
@@ -273,9 +298,9 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
               onChange={(e) => setSelectedYear(Number(e.target.value))}
               className="text-sm font-bold text-cyan-600 bg-transparent border-none outline-none focus:ring-0 cursor-pointer"
             >
-               <option value={2024}>2024</option>
-               <option value={2025}>2025</option>
-               <option value={2026}>2026</option>
+               {availableYears.map((yr) => (
+                   <option key={yr} value={yr}>{yr}</option>
+               ))}
             </select>
         </div>
       </div>
@@ -304,12 +329,11 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
             </div>
             
             <div className="flex-1 overflow-y-auto space-y-4 pr-1">
-                {/* Mock Item */}
                 {topTransactions.length === 0 ? <p className="text-xs text-gray-400 text-center py-10">Nenhum dado no período</p> : topTransactions.map((t, idx) => (
-                     <div key={idx} className="space-y-1">
+                     <div key={`${t.description}-${t.type}-${idx}`} className="space-y-1">
                         <div className="flex justify-between text-[10px] text-gray-500 font-bold uppercase">
-                            <span className="truncate max-w-[150px]">{((t.amount / Math.max(1, summary.totalIncome + summary.totalExpense)) * 100).toFixed(1)}% | {t.description}</span>
-                            <span className={t.type === 'INCOME' ? 'text-emerald-600' : 'text-rose-600'}>R$ {t.amount.toLocaleString()}</span>
+                            <span className="truncate max-w-[150px]">{((t.amount / Math.max(1, top15BaseTotal)) * 100).toFixed(1)}% | {t.description}</span>
+                            <span className={t.type === 'INCOME' ? 'text-emerald-600' : 'text-rose-600'}>R$ {t.amount.toLocaleString('pt-BR', { minimumFractionDigits: 2 })}</span>
                         </div>
                         <div className="h-2 w-full bg-gray-100 rounded-full overflow-hidden">
                             <div className={`h-full rounded-full ${t.type === 'INCOME' ? 'bg-emerald-400' : 'bg-red-400'}`} style={{ width: `${Math.min(100, (t.amount / (topTransactions[0]?.amount || 1)) * 100)}%` }}></div>
@@ -343,8 +367,8 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
                     </span>
                 </div>
                 <div className="text-xs text-blue-500 font-medium mb-4">
-                    Saldo em {new Date().toLocaleDateString()}: <span className="font-bold">
-                        {showValues ? `R$ ${(summary.totalBalance * 0.9).toLocaleString('pt-BR')}` : 'R$ ••••••'}
+                    Saldo previsto do mês: <span className="font-bold">
+                        {showValues ? `R$ ${(summary.totalBalance + summary.pendingIncome - summary.pendingExpense).toLocaleString('pt-BR', { minimumFractionDigits: 2 })}` : 'R$ ••••••'}
                     </span>
                 </div>
 
@@ -465,7 +489,7 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
                              <button onClick={() => onOpenNewTransaction('INCOME')} className="bg-white text-cyan-600 text-[10px] font-bold px-3 py-1.5 rounded shadow-sm hover:bg-gray-50 transition-colors uppercase">
                                  Novo Recebimento
                              </button>
-                             <button className="text-[10px] hover:underline opacity-90">Ver todos</button>
+                             <button type="button" onClick={() => onNavigateToTransactions(startDate, endDate)} className="text-[10px] hover:underline opacity-90">Ver todos</button>
                         </div>
                      </div>
                 </div>
@@ -480,7 +504,7 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
                              <button onClick={() => onOpenNewTransaction('EXPENSE')} className="bg-white text-orange-600 text-[10px] font-bold px-3 py-1.5 rounded shadow-sm hover:bg-gray-50 transition-colors uppercase">
                                  Novo Pagamento
                              </button>
-                             <button className="text-[10px] hover:underline opacity-90">Ver todos</button>
+                             <button type="button" onClick={() => onNavigateToTransactions(startDate, endDate)} className="text-[10px] hover:underline opacity-90">Ver todos</button>
                         </div>
                      </div>
                 </div>
@@ -550,11 +574,30 @@ export const DashboardV2: React.FC<DashboardV2Props> = ({ summary, transactions,
                              Visualização: <span className="text-cyan-600 font-bold">📊</span>
                          </div>
                          <div className="flex items-center gap-2">
-                             <span>Previsto</span>
-                             <div className="w-8 h-4 bg-gray-200 rounded-full relative cursor-pointer">
-                                 <div className="w-4 h-4 bg-white rounded-full shadow absolute right-0"></div>
-                             </div>
-                             <span className="text-gray-900 font-bold">Realizado</span>
+                             <button
+                               type="button"
+                               onClick={() => setCashFlowMode('FORECAST')}
+                               className={cashFlowMode === 'FORECAST' ? 'text-gray-900 font-bold' : 'text-gray-400 hover:text-gray-600'}
+                             >
+                               Previsto
+                             </button>
+                             <button
+                               type="button"
+                               role="switch"
+                               aria-checked={cashFlowMode === 'REALIZED'}
+                               aria-label="Alternar fluxo de caixa entre Previsto e Realizado"
+                               onClick={() => setCashFlowMode((prev) => (prev === 'FORECAST' ? 'REALIZED' : 'FORECAST'))}
+                               className={`w-9 h-5 rounded-full relative cursor-pointer transition-colors p-0.5 ${cashFlowMode === 'REALIZED' ? 'bg-cyan-500' : 'bg-gray-300'}`}
+                             >
+                               <div className={`w-4 h-4 bg-white rounded-full shadow transition-transform ${cashFlowMode === 'REALIZED' ? 'translate-x-4' : 'translate-x-0'}`}></div>
+                             </button>
+                             <button
+                               type="button"
+                               onClick={() => setCashFlowMode('REALIZED')}
+                               className={cashFlowMode === 'REALIZED' ? 'text-gray-900 font-bold' : 'text-gray-400 hover:text-gray-600'}
+                             >
+                               Realizado
+                             </button>
                          </div>
                     </div>
                 </div>

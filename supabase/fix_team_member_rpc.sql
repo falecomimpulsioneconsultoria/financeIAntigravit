@@ -1,15 +1,12 @@
 -- =====================================================
--- CORREÇÃO PARA ERRO DE DUPLICIDADE E GEN_SALT
--- Execute este script no SQL Editor do Supabase
+-- SCRIPT SINCRONIZADO COM A MIGRATION OFICIAL:
+-- supabase/migrations/20261218_security_hardening_rls_rpcs.sql
 -- =====================================================
 
--- 1. Habilitar a extensão necessária para criptografia de senhas
 CREATE EXTENSION IF NOT EXISTS pgcrypto;
 
--- 2. Deletar a função anterior
 DROP FUNCTION IF EXISTS public.create_team_member(text, text, text, uuid, jsonb);
 
--- 3. Recriar a função referenciando corretamente o esquema 'extensions'
 CREATE OR REPLACE FUNCTION public.create_team_member(
   p_email text,
   p_password text,
@@ -20,52 +17,116 @@ CREATE OR REPLACE FUNCTION public.create_team_member(
 RETURNS void
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, extensions
+SET search_path = public, extensions, pg_catalog
 AS $$
 DECLARE
+  v_caller_id uuid;
+  v_caller record;
+  v_effective_owner uuid;
   v_user_id uuid;
   v_encrypted_pw text;
+  v_clean_email text;
 BEGIN
-  -- 1. Gera ID e senha encriptada para o novo usuário usando a extensão pgcrypto
+  v_caller_id := auth.uid();
+  IF v_caller_id IS NULL THEN
+    RAISE EXCEPTION 'Autenticação obrigatória para criar membro da equipe.';
+  END IF;
+
+  SELECT id, role, is_active, owner_id, payment_status
+    INTO v_caller
+    FROM public.profiles
+   WHERE id = v_caller_id;
+
+  IF NOT FOUND OR COALESCE(v_caller.is_active, false) = false THEN
+    RAISE EXCEPTION 'Conta inativa ou não encontrada.';
+  END IF;
+
+  IF v_caller.owner_id IS NOT NULL AND NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Sub-usuários não podem criar outros membros da equipe.';
+  END IF;
+
+  IF COALESCE(v_caller.payment_status, 'PAID') = 'SUSPENDED' AND NOT public.is_admin() THEN
+    RAISE EXCEPTION 'Conta suspensa não pode adicionar membros da equipe.';
+  END IF;
+
+  IF public.is_admin() AND p_owner_uuid IS NOT NULL THEN
+    v_effective_owner := p_owner_uuid;
+  ELSE
+    IF p_owner_uuid IS NOT NULL AND p_owner_uuid <> v_caller_id THEN
+      RAISE EXCEPTION 'Não autorizado a criar membros para outro proprietário.';
+    END IF;
+    v_effective_owner := v_caller_id;
+  END IF;
+
+  v_clean_email := lower(trim(COALESCE(p_email, '')));
+  IF v_clean_email = '' OR position('@' in v_clean_email) = 0 THEN
+    RAISE EXCEPTION 'E-mail inválido.';
+  END IF;
+
+  IF p_password IS NULL OR char_length(p_password) < 6 THEN
+    RAISE EXCEPTION 'A senha deve ter no mínimo 6 caracteres.';
+  END IF;
+
+  IF EXISTS (SELECT 1 FROM auth.users WHERE lower(email) = v_clean_email) THEN
+    RAISE EXCEPTION 'Já existe um usuário cadastrado com este e-mail.';
+  END IF;
+
   v_user_id := gen_random_uuid();
   v_encrypted_pw := extensions.crypt(p_password, extensions.gen_salt('bf'));
 
-  -- 2. Insere na tabela auth.users. 
   INSERT INTO auth.users (
-    id, 
-    instance_id, 
-    email, 
-    encrypted_password, 
-    email_confirmed_at, 
-    raw_user_meta_data, 
-    created_at, 
-    updated_at, 
-    role, 
+    id,
+    instance_id,
+    email,
+    encrypted_password,
+    email_confirmed_at,
+    raw_user_meta_data,
+    created_at,
+    updated_at,
+    role,
     aud
   )
   VALUES (
-    v_user_id, 
-    '00000000-0000-0000-0000-000000000000', 
-    p_email, 
-    v_encrypted_pw, 
-    now(), 
-    jsonb_build_object('name', p_full_name),
-    now(), 
-    now(), 
-    'authenticated', 
+    v_user_id,
+    '00000000-0000-0000-0000-000000000000',
+    v_clean_email,
+    v_encrypted_pw,
+    now(),
+    jsonb_build_object('name', COALESCE(NULLIF(trim(p_full_name), ''), split_part(v_clean_email, '@', 1))),
+    now(),
+    now(),
+    'authenticated',
     'authenticated'
   )
   RETURNING id INTO v_user_id;
 
-  -- 3. Atualiza (UPDATE) os dados na tabela profiles (em vez de usar INSERT)
-  UPDATE public.profiles
-  SET 
-    name = p_full_name,
-    owner_id = p_owner_uuid,
-    permissions = p_perms,
-    role = 'VIEWER', 
-    is_active = true
-  WHERE id = v_user_id;
-
+  INSERT INTO public.profiles (
+    id,
+    email,
+    name,
+    owner_id,
+    permissions,
+    role,
+    is_active
+  )
+  VALUES (
+    v_user_id,
+    v_clean_email,
+    COALESCE(NULLIF(trim(p_full_name), ''), split_part(v_clean_email, '@', 1)),
+    v_effective_owner,
+    COALESCE(p_perms, '{}'::jsonb),
+    'VIEWER',
+    true
+  )
+  ON CONFLICT (id) DO UPDATE
+  SET
+    name = EXCLUDED.name,
+    owner_id = EXCLUDED.owner_id,
+    permissions = EXCLUDED.permissions,
+    role = 'VIEWER',
+    is_active = true;
 END;
 $$;
+
+REVOKE ALL ON FUNCTION public.create_team_member(text, text, text, uuid, jsonb) FROM PUBLIC, anon;
+GRANT EXECUTE ON FUNCTION public.create_team_member(text, text, text, uuid, jsonb) TO authenticated, service_role;

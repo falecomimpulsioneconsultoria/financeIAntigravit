@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import {
     Transaction,
     Account,
@@ -21,6 +21,9 @@ import {
     computePurchaseSplit,
     splitInstallments,
 } from '../services/creditCardCalculator';
+import { getLocalTodayISO } from '../services/dateUtils';
+import { dataService } from '../services/dataService';
+import { getCategoryColorHex, getSafeUrl } from '../services/uiUtils';
 
 export interface TransactionFormData extends Omit<Transaction, 'id'> {
     recurrenceCount?: number;
@@ -29,6 +32,8 @@ export interface TransactionFormData extends Omit<Transaction, 'id'> {
     creditCardId?: string;
     cardPurchaseFormat?: CardPurchaseFormat;
     cardInstallments?: number;
+    cardIsFixedRecurring?: boolean;
+    cardReimbursementCategoryId?: string;
     cardSplitMode?: CardSplitMode;
     cardThirdParties?: CardThirdPartySplitInput[];
 }
@@ -84,7 +89,7 @@ interface TransactionModalProps {
     currency?: string;
     availableTags?: string[];
     descriptionSuggestions?: {id: string, text: string}[];
-    onSubmit: (data: TransactionFormData) => void;
+    onSubmit: (data: TransactionFormData) => Promise<void> | void;
     onCreateContact?: (name: string, data: Omit<Contact, 'id' | 'userId' | 'createdAt'>) => Promise<Contact | null>;
 }
 
@@ -143,8 +148,8 @@ export function TransactionModal({
     // I will return EARLY from this tool call because I need MULTI-REPLACE to do this safely without rewriting the large logic block in between.
     // I will use multi_replace for this.
 
-    const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
-    const [paymentDate, setPaymentDate] = useState(new Date().toISOString().split('T')[0]);
+    const [date, setDate] = useState(() => getLocalTodayISO());
+    const [paymentDate, setPaymentDate] = useState(() => getLocalTodayISO());
     const [type, setType] = useState<TransactionType>(initialType);
     const [categoryId, setCategoryId] = useState('');
     const [accountId, setAccountId] = useState('');
@@ -164,10 +169,15 @@ export function TransactionModal({
     const [tagInput, setTagInput] = useState('');
     const [tagFocused, setTagFocused] = useState(false);
     const [receiptFile, setReceiptFile] = useState<File | null>(null);
+    const [receiptUrl, setReceiptUrl] = useState<string | undefined>(undefined);
+    const [resolvedReceiptUrl, setResolvedReceiptUrl] = useState<string | undefined>(undefined);
+    const [receiptObjectUrl, setReceiptObjectUrl] = useState<string | undefined>(undefined);
+    const [isSubmitting, setIsSubmitting] = useState(false);
     const [isEditing, setIsEditing] = useState(!initialData);
     const [showReceiptPreview, setShowReceiptPreview] = useState(false);
     const [showCategoryDropdown, setShowCategoryDropdown] = useState(false);
     const [categorySearch, setCategorySearch] = useState('');
+    const tagBlurTimerRef = useRef<number | null>(null);
 
     // Contact state
     const [contactId, setContactId] = useState('');
@@ -179,8 +189,12 @@ export function TransactionModal({
     // Credit Card Purchase state (new EXPENSE transactions)
     const [isCreditCardPurchase, setIsCreditCardPurchase] = useState(false);
     const [selectedCardId, setSelectedCardId] = useState('');
-    const [cardInstallments, setCardInstallments] = useState(1);
+    const [cardBillingMode, setCardBillingMode] = useState<'SINGLE' | 'INSTALLMENT' | 'FIXED'>('SINGLE');
+    const [cardInstallments, setCardInstallments] = useState(2);
     const [cardPurchaseFormat, setCardPurchaseFormat] = useState<CardPurchaseFormat>('FULL');
+    const [reimbursementCategoryId, setReimbursementCategoryId] = useState('');
+    const [showReimbursementCategoryDropdown, setShowReimbursementCategoryDropdown] = useState(false);
+    const [reimbursementCategorySearch, setReimbursementCategorySearch] = useState('');
     const [cardSplitMode, setCardSplitMode] = useState<CardSplitMode>('PERCENTAGE');
     const [thirdPartyRows, setThirdPartyRows] = useState<ThirdPartyRow[]>([
         { key: makeRowKey(), contactId: '', splitValue: '100' },
@@ -227,6 +241,9 @@ export function TransactionModal({
         [numericAmount, cardPurchaseFormat, cardSplitMode, parsedThirdParties],
     );
 
+    const effectiveCardInstallments =
+        cardBillingMode === 'INSTALLMENT' ? Math.max(2, cardInstallments) : 1;
+
     const cardSchedulePreview = useMemo(() => {
         if (!selectedCard || !date) return null;
         const first = computeInvoiceMonthAndDueDate(
@@ -236,25 +253,121 @@ export function TransactionModal({
             0,
         );
         const last =
-            cardInstallments > 1
+            cardBillingMode === 'INSTALLMENT' && effectiveCardInstallments > 1
                 ? computeInvoiceMonthAndDueDate(
                       date,
                       selectedCard.closingDay,
                       selectedCard.dueDay,
-                      cardInstallments - 1,
+                      effectiveCardInstallments - 1,
                   )
                 : null;
         return { first, last };
-    }, [selectedCard, date, cardInstallments]);
+    }, [selectedCard, date, cardBillingMode, effectiveCardInstallments]);
 
     const installmentAmounts = useMemo(
-        () => splitInstallments(numericAmount, cardInstallments),
-        [numericAmount, cardInstallments],
+        () => splitInstallments(numericAmount, effectiveCardInstallments),
+        [numericAmount, effectiveCardInstallments],
     );
 
     useEffect(() => {
+        return () => {
+            if (tagBlurTimerRef.current !== null) {
+                window.clearTimeout(tagBlurTimerRef.current);
+            }
+        };
+    }, []);
+
+    useEffect(() => {
+        if (!receiptFile) {
+            setReceiptObjectUrl(undefined);
+            return;
+        }
+        const objectUrl = URL.createObjectURL(receiptFile);
+        setReceiptObjectUrl(objectUrl);
+        return () => {
+            URL.revokeObjectURL(objectUrl);
+        };
+    }, [receiptFile]);
+
+    useEffect(() => {
+        if (!isOpen || !receiptUrl || receiptFile) {
+            if (!receiptUrl) setResolvedReceiptUrl(undefined);
+            return;
+        }
+        let cancelled = false;
+        dataService
+            .getReceiptSignedUrl(receiptUrl)
+            .then((signed) => {
+                if (!cancelled) {
+                    setResolvedReceiptUrl(signed || undefined);
+                }
+            })
+            .catch(() => {
+                if (!cancelled) {
+                    setResolvedReceiptUrl(undefined);
+                }
+            });
+        return () => {
+            cancelled = true;
+        };
+    }, [isOpen, receiptUrl, receiptFile]);
+
+    const rawPreviewCandidate = receiptObjectUrl || (receiptFile ? undefined : resolvedReceiptUrl);
+    const safeReceiptPreviewUrl = getSafeUrl(rawPreviewCandidate, { allowBlob: true });
+    const hasReceiptAttachment = Boolean(receiptFile || receiptUrl);
+    const cleanReceiptPath = (receiptUrl || '').split('?')[0].toLowerCase();
+    const isReceiptImage = receiptFile
+        ? receiptFile.type.startsWith('image/')
+        : Boolean(
+              receiptUrl &&
+                  (/\.(jpg|jpeg|png|gif|webp)$/i.test(cleanReceiptPath) ||
+                      !cleanReceiptPath.endsWith('.pdf')),
+          );
+
+    const resetForm = () => {
+        const todayISO = getLocalTodayISO();
+        setDescription('');
+        setAmount('');
+        setDate(todayISO);
+        setPaymentDate(todayISO);
+        setCategoryId('');
+        setAccountId('');
+        setToAccountId('');
+        setPaymentMethodId('');
+        setStatus('PAID');
+        setObservation('');
+        setIsExpanded(false);
+        setIsRecurring(false);
+        setRecurringType('FIXED');
+        setRecurrenceCount(12);
+        setTags([]);
+        setTagInput('');
+        setTagFocused(false);
+        setReceiptFile(null);
+        setReceiptUrl(undefined);
+        setResolvedReceiptUrl(undefined);
+        setShowReceiptPreview(false);
+        setShowCategoryDropdown(false);
+        setCategorySearch('');
+        setContactId('');
+        setSaveSuggestion(false);
+        setIsCreditCardPurchase(false);
+        setSelectedCardId(activeCreditCards[0]?.id || '');
+        setCardBillingMode('SINGLE');
+        setCardInstallments(2);
+        setCardPurchaseFormat('FULL');
+        setReimbursementCategoryId('');
+        setShowReimbursementCategoryDropdown(false);
+        setReimbursementCategorySearch('');
+        setCardSplitMode('PERCENTAGE');
+        setThirdPartyRows([{ key: makeRowKey(), contactId: '', splitValue: '100' }]);
+        setCardSubmitError(null);
+        setIsSubmitting(false);
+    };
+
+    useEffect(() => {
         if (isOpen) {
-            setCardSubmitError(null);
+            resetForm();
             if (initialData) {
                 setDescription(initialData.description);
                 setAmount(initialData.amount.toString());
@@ -269,7 +382,9 @@ export function TransactionModal({
                 setObservation(initialData.observation || '');
                 setIsRecurring(initialData.isRecurring);
                 if (initialData.recurringType) setRecurringType(initialData.recurringType);
+                if (initialData.installmentTotal) setRecurrenceCount(initialData.installmentTotal);
                 if (initialData.tags) setTags(initialData.tags);
+                setReceiptUrl(initialData.receiptUrl);
                 if (initialData.isRecurring || initialData.tags?.length || initialData.observation || initialData.receiptUrl) {
                     setIsExpanded(true);
                 }
@@ -277,7 +392,6 @@ export function TransactionModal({
                 setIsCreditCardPurchase(false);
                 setIsEditing(false); // Default to View Mode
             } else {
-                resetForm();
                 const shouldActivateCard = Boolean(initialCardId);
                 setType(shouldActivateCard ? 'EXPENSE' : initialType);
                 setIsCreditCardPurchase(shouldActivateCard);
@@ -292,35 +406,6 @@ export function TransactionModal({
         }
     }, [isOpen, initialData, initialType, initialCardId]);
 
-    const resetForm = () => {
-        const todayISO = new Date().toISOString().split('T')[0];
-        setDescription('');
-        setAmount('');
-        setDate(todayISO);
-        setPaymentDate(todayISO);
-        setCategoryId('');
-        setAccountId('');
-        setToAccountId('');
-        setPaymentMethodId('');
-        setStatus('PAID');
-        setObservation('');
-        setIsRecurring(false);
-        setRecurringType('FIXED');
-        setRecurrenceCount(12);
-        setTags([]);
-        setTagInput('');
-        setReceiptFile(null);
-        setContactId('');
-        setSaveSuggestion(false);
-        setIsCreditCardPurchase(false);
-        setSelectedCardId(activeCreditCards[0]?.id || '');
-        setCardInstallments(1);
-        setCardPurchaseFormat('FULL');
-        setCardSplitMode('PERCENTAGE');
-        setThirdPartyRows([{ key: makeRowKey(), contactId: '', splitValue: '100' }]);
-        setCardSubmitError(null);
-    };
-
     const handleToggleCardPurchase = (enabled: boolean) => {
         setIsCreditCardPurchase(enabled);
         setCardSubmitError(null);
@@ -329,12 +414,21 @@ export function TransactionModal({
                 setSelectedCardId(initialCardId || activeCreditCards[0]?.id || '');
             }
             setIsRecurring(false);
+        } else {
+            setReimbursementCategoryId('');
+            setShowReimbursementCategoryDropdown(false);
+            setReimbursementCategorySearch('');
         }
     };
 
     const handleChangeCardFormat = (nextFormat: CardPurchaseFormat) => {
         setCardPurchaseFormat(nextFormat);
         setCardSubmitError(null);
+        if (nextFormat === 'FULL') {
+            setReimbursementCategoryId('');
+            setShowReimbursementCategoryDropdown(false);
+            setReimbursementCategorySearch('');
+        }
         if (nextFormat === 'THIRD_PARTY') {
             if (thirdPartyRows.length === 0) {
                 setThirdPartyRows([
@@ -434,8 +528,9 @@ export function TransactionModal({
         setTags(tags.filter(tag => tag !== tagToRemove));
     };
 
-    const handleSubmit = (e: React.FormEvent) => {
+    const handleSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
+        if (isSubmitting) return;
         setCardSubmitError(null);
 
         if (isCardPurchaseActive) {
@@ -456,37 +551,53 @@ export function TransactionModal({
                 return;
             }
 
-            onSubmit({
-                description: description.trim(),
-                amount: numericAmount,
-                date,
-                purchaseDate: date,
-                paymentDate: undefined,
-                type: 'EXPENSE',
-                categoryId: categoryId || undefined,
-                accountId: undefined,
-                paymentMethodId: paymentMethodId || undefined,
-                status: 'PENDING',
-                observation,
-                tags,
-                isRecurring: cardInstallments > 1,
-                recurringType: cardInstallments > 1 ? 'INSTALLMENT' : undefined,
-                file: receiptFile || undefined,
-                contactId: contactId || undefined,
-                saveSuggestion: saveSuggestion ? true : undefined,
-                creditCardId: selectedCard.id,
-                cardPurchaseFormat,
-                cardInstallments,
-                cardSplitMode: cardPurchaseFormat === 'FULL' ? undefined : cardSplitMode,
-                cardThirdParties:
-                    cardPurchaseFormat === 'FULL'
-                        ? undefined
-                        : cardSplitResult.participants.map((p) => ({
-                              contactId: p.contactId,
-                              splitValue: p.splitValue,
-                          })),
-            });
-            onClose();
+            const isFixedCardPurchase = cardBillingMode === 'FIXED';
+
+            setIsSubmitting(true);
+            try {
+                await onSubmit({
+                    description: description.trim(),
+                    amount: numericAmount,
+                    date,
+                    purchaseDate: date,
+                    paymentDate: undefined,
+                    type: 'EXPENSE',
+                    categoryId: categoryId || undefined,
+                    accountId: undefined,
+                    paymentMethodId: paymentMethodId || undefined,
+                    status: 'PENDING',
+                    observation,
+                    tags,
+                    isRecurring: isFixedCardPurchase || effectiveCardInstallments > 1,
+                    recurringType: isFixedCardPurchase
+                        ? 'FIXED'
+                        : effectiveCardInstallments > 1
+                        ? 'INSTALLMENT'
+                        : undefined,
+                    file: receiptFile || undefined,
+                    contactId: contactId || undefined,
+                    saveSuggestion: saveSuggestion ? true : undefined,
+                    creditCardId: selectedCard.id,
+                    cardPurchaseFormat,
+                    cardInstallments: isFixedCardPurchase ? 1 : effectiveCardInstallments,
+                    cardIsFixedRecurring: isFixedCardPurchase,
+                    cardReimbursementCategoryId:
+                        cardPurchaseFormat === 'FULL' ? undefined : reimbursementCategoryId || undefined,
+                    cardSplitMode: cardPurchaseFormat === 'FULL' ? undefined : cardSplitMode,
+                    cardThirdParties:
+                        cardPurchaseFormat === 'FULL'
+                            ? undefined
+                            : cardSplitResult.participants.map((p) => ({
+                                  contactId: p.contactId,
+                                  splitValue: p.splitValue,
+                              })),
+                });
+                onClose();
+            } catch (err: any) {
+                setCardSubmitError(err?.message || 'Erro ao salvar compra no cartão.');
+            } finally {
+                setIsSubmitting(false);
+            }
             return;
         }
 
@@ -495,40 +606,48 @@ export function TransactionModal({
             alert('Por favor, selecione uma Pessoa / Fornecedor antes de salvar.');
             return;
         }
-        onSubmit({
-            description,
-            amount: parseFloat(amount),
-            date,
-            paymentDate: status === 'PAID' ? paymentDate : undefined,
-            type,
-            categoryId: type === 'TRANSFER' ? 'transfer_internal' : categoryId,
-            accountId: accountId || undefined,
-            toAccountId: type === 'TRANSFER' ? toAccountId : undefined,
-            paymentMethodId: paymentMethodId || undefined,
-            status,
-            observation,
-            tags,
-            isRecurring,
-            recurringType: isRecurring ? recurringType : undefined,
-            recurrenceCount: (isRecurring && recurringType === 'INSTALLMENT') ? recurrenceCount : undefined,
-            file: receiptFile || undefined,
-            parentId: initialData?.parentId,
-            contactId: contactId || undefined,
-            saveSuggestion: (!initialData && saveSuggestion) ? true : undefined,
-            groupId: initialData?.groupId,
-            installmentCurrent: initialData?.installmentCurrent,
-            installmentTotal: initialData?.installmentTotal,
-            creditCardId: initialData?.creditCardId,
-            cardPurchaseFormat: initialData?.cardPurchaseFormat,
-            cardInvoiceMonth: initialData?.cardInvoiceMonth,
-            purchaseDate: initialData?.purchaseDate,
-            ownerAmount: initialData?.ownerAmount,
-            thirdPartyAmount: initialData?.thirdPartyAmount,
-            isCardInvoicePayment: initialData?.isCardInvoicePayment,
-            isThirdPartyReimbursement: initialData?.isThirdPartyReimbursement,
-            sourceCardTransactionId: initialData?.sourceCardTransactionId,
-        });
-        onClose();
+        setIsSubmitting(true);
+        try {
+            await onSubmit({
+                description,
+                amount: parseFloat(amount),
+                date,
+                paymentDate: status === 'PAID' ? paymentDate : undefined,
+                type,
+                categoryId: type === 'TRANSFER' ? 'transfer_internal' : categoryId,
+                accountId: accountId || undefined,
+                toAccountId: type === 'TRANSFER' ? toAccountId : undefined,
+                paymentMethodId: paymentMethodId || undefined,
+                status,
+                observation,
+                tags,
+                receiptUrl: receiptFile ? undefined : receiptUrl,
+                isRecurring,
+                recurringType: isRecurring ? recurringType : undefined,
+                recurrenceCount: (isRecurring && recurringType === 'INSTALLMENT') ? recurrenceCount : undefined,
+                file: receiptFile || undefined,
+                parentId: initialData?.parentId,
+                contactId: contactId || undefined,
+                saveSuggestion: (!initialData && saveSuggestion) ? true : undefined,
+                groupId: initialData?.groupId,
+                installmentCurrent: initialData?.installmentCurrent,
+                installmentTotal: initialData?.installmentTotal,
+                creditCardId: initialData?.creditCardId,
+                cardPurchaseFormat: initialData?.cardPurchaseFormat,
+                cardInvoiceMonth: initialData?.cardInvoiceMonth,
+                purchaseDate: initialData?.purchaseDate,
+                ownerAmount: initialData?.ownerAmount,
+                thirdPartyAmount: initialData?.thirdPartyAmount,
+                isCardInvoicePayment: initialData?.isCardInvoicePayment,
+                isThirdPartyReimbursement: initialData?.isThirdPartyReimbursement,
+                sourceCardTransactionId: initialData?.sourceCardTransactionId,
+            });
+            onClose();
+        } catch (err: any) {
+            setCardSubmitError(err?.message || 'Erro ao salvar lançamento.');
+        } finally {
+            setIsSubmitting(false);
+        }
     };
 
     const renderCategoryOptions = () => {
@@ -551,14 +670,14 @@ export function TransactionModal({
 
     return (
         <>
-        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 bg-black/60 backdrop-blur-sm animate-fade-in overflow-y-auto">
+        <div className="fixed inset-0 z-[200] flex items-start sm:items-center justify-center p-4 py-6 bg-black/60 backdrop-blur-sm animate-fade-in overflow-y-auto">
             <div
                 className={`my-auto bg-white rounded-2xl shadow-2xl transform transition-all duration-300 ease-in-out flex flex-col md:flex-row overflow-visible
-                    ${isExpanded && isEditing ? 'w-full max-w-5xl' : 'w-full max-w-lg'}
+                    ${isExpanded && isEditing ? 'w-full max-w-5xl' : isCardPurchaseActive && isEditing ? 'w-full max-w-2xl' : 'w-full max-w-lg'}
                 `}
             >
                 {/* LEFT PANEL (MAIN FORM) */}
-                <div className="flex-1 p-6 md:p-8 flex flex-col min-h-0 bg-transparent z-10 relative rounded-2xl md:rounded-r-none md:rounded-l-2xl">
+                <div className="flex-1 min-w-0 w-full p-6 md:p-8 flex flex-col min-h-0 bg-transparent z-10 relative rounded-2xl md:rounded-r-none md:rounded-l-2xl">
                     <div className="flex justify-between items-start mb-6">
                         <div>
                             <h2 className="text-2xl font-bold text-gray-800">
@@ -666,11 +785,18 @@ export function TransactionModal({
                                                     Cartão de Crédito: {viewCard ? `${viewCard.name}${viewCard.lastFourDigits ? ` (•••• ${viewCard.lastFourDigits})` : ''}` : 'Cartão'}
                                                 </span>
                                             </div>
-                                            {formatLabel && (
-                                                <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-white border border-slate-200 text-slate-700">
-                                                    Formato: {formatLabel}
-                                                </span>
-                                            )}
+                                            <div className="flex items-center gap-1.5 flex-wrap shrink-0">
+                                                {initialData.isRecurring && initialData.recurringType === 'FIXED' && (
+                                                    <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-indigo-50 border border-indigo-200 text-indigo-700">
+                                                        Despesa Fixa / Assinatura
+                                                    </span>
+                                                )}
+                                                {formatLabel && (
+                                                    <span className="px-2 py-0.5 rounded-md text-[11px] font-bold bg-white border border-slate-200 text-slate-700">
+                                                        Formato: {formatLabel}
+                                                    </span>
+                                                )}
+                                            </div>
                                         </div>
 
                                         <div className="grid grid-cols-2 gap-3 text-xs">
@@ -762,7 +888,7 @@ export function TransactionModal({
                             )}
 
                             {/* Attachment Link (Micro-Preview Style) */}
-                            {(initialData?.receiptUrl || receiptFile) && (
+                            {hasReceiptAttachment && (
                                 <div>
                                     <p className="text-xs font-bold text-gray-400 uppercase tracking-widest mb-1">Comprovante</p>
                                     <div
@@ -771,9 +897,9 @@ export function TransactionModal({
                                     >
                                         {/* Preview Thumbnail */}
                                         <div className="w-10 h-10 shrink-0 bg-white rounded-lg overflow-hidden flex items-center justify-center border border-gray-100 relative">
-                                            {(receiptFile && receiptFile.type.startsWith('image/')) || (initialData?.receiptUrl && !receiptFile && (initialData.receiptUrl.match(/\.(jpg|jpeg|png|gif|webp)$/i) || !initialData.receiptUrl.toLowerCase().endsWith('.pdf'))) ? (
+                                            {isReceiptImage && safeReceiptPreviewUrl ? (
                                                 <img
-                                                    src={receiptFile ? URL.createObjectURL(receiptFile) : initialData?.receiptUrl}
+                                                    src={safeReceiptPreviewUrl}
                                                     alt="Preview"
                                                     className="w-full h-full object-cover group-hover:scale-110 transition-transform"
                                                 />
@@ -809,7 +935,7 @@ export function TransactionModal({
                             </div>
                         </div>
                     ) : (
-                        <form id="transaction-form" onSubmit={handleSubmit} className="space-y-5 flex-1 flex flex-col">
+                        <form id="transaction-form" onSubmit={handleSubmit} className="space-y-5 flex-1 flex flex-col min-w-0 w-full">
 
                             {/* TYPE TOGGLE */}
                             <div className="flex bg-gray-100 p-1 rounded-xl shadow-inner w-full mb-2">
@@ -863,12 +989,12 @@ export function TransactionModal({
                             )}
 
                             {/* MAIN FORM ROW */}
-                            <div className="flex flex-col gap-4">
+                            <div className="flex flex-col gap-4 min-w-0 w-full">
 
                                 {/* TOP ROW: AMOUNT & STATUS */}
-                                <div className="flex gap-4 items-center">
+                                <div className="flex flex-col sm:flex-row gap-3 sm:items-center min-w-0">
                                     {/* AMOUNT */}
-                                    <div className="relative flex-1">
+                                    <div className="relative flex-1 min-w-0">
                                         <span className="absolute left-4 top-1/2 -translate-y-1/2 text-gray-400 font-medium text-xl">
                                             {currency === 'USD' ? '$' : currency === 'EUR' ? '€' : 'R$'}
                                         </span>
@@ -890,11 +1016,16 @@ export function TransactionModal({
                                                     type === 'EXPENSE' ? 'text-rose-600 border-rose-100 focus:border-rose-500/50 focus:bg-rose-50/10' :
                                                         'text-blue-600 border-blue-100 focus:border-blue-500/50 focus:bg-blue-50/10'}`}
                                         />
+                                        {isCardPurchaseActive && cardBillingMode === 'FIXED' && (
+                                            <span className="absolute right-3 top-1/2 -translate-y-1/2 text-[10px] font-bold uppercase tracking-wider px-2 py-1 rounded-lg bg-indigo-50 text-indigo-700 border border-indigo-100 pointer-events-none">
+                                                Mensal
+                                            </span>
+                                        )}
                                     </div>
 
                                     {/* STATUS TOGGLE (EFETIVADO/PENDENTE) — hidden for TRANSFER and Credit Card Purchase */}
                                     {type !== 'TRANSFER' && !isCardPurchaseActive && (
-                                        <div className="flex flex-col items-center">
+                                        <div className="flex flex-col items-center shrink-0">
                                             <button
                                                 type="button"
                                                 onClick={() => setStatus(status === 'PAID' ? 'PENDING' : 'PAID')}
@@ -925,9 +1056,9 @@ export function TransactionModal({
                                     )}
                                 </div>
 
-                                {/* CREDIT CARD SELECTOR & INSTALLMENTS */}
+                                {/* CREDIT CARD SELECTOR, INSTALLMENTS & FIXED SUBSCRIPTION */}
                                 {isCardPurchaseActive && (
-                                    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-4">
+                                    <div className="rounded-2xl border border-slate-200 bg-slate-50/70 p-4 space-y-4 min-w-0 w-full">
                                         {activeCreditCards.length === 0 ? (
                                             <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-amber-900 text-xs font-medium flex items-start gap-2.5">
                                                 <svg className="w-5 h-5 text-amber-600 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
@@ -941,8 +1072,8 @@ export function TransactionModal({
                                                 </div>
                                             </div>
                                         ) : (
-                                            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                                                <div>
+                                            <div className="space-y-3 min-w-0">
+                                                <div className="min-w-0">
                                                     <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1.5 ml-1">
                                                         Cartão de Crédito
                                                     </label>
@@ -953,7 +1084,7 @@ export function TransactionModal({
                                                             setSelectedCardId(e.target.value);
                                                             setCardSubmitError(null);
                                                         }}
-                                                        className="w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
+                                                        className="w-full min-w-0 max-w-full px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-semibold text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
                                                     >
                                                         <option value="">Selecione um cartão...</option>
                                                         {activeCreditCards.map((c) => (
@@ -964,38 +1095,86 @@ export function TransactionModal({
                                                     </select>
                                                 </div>
 
-                                                <div>
-                                                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1.5 ml-1">
-                                                        Parcelas
+                                                <div className="min-w-0 space-y-2">
+                                                    <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-widest ml-1">
+                                                        Condição / Recorrência
                                                     </label>
-                                                    <div className="flex items-center gap-2">
-                                                        <select
-                                                            value={cardInstallments}
-                                                            onChange={(e) => setCardInstallments(Number(e.target.value))}
-                                                            className="w-28 px-3 py-2.5 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
-                                                        >
-                                                            {Array.from({ length: 48 }, (_, i) => i + 1).map((n) => (
-                                                                <option key={n} value={n}>
-                                                                    {n}x {n === 1 ? '(À vista)' : ''}
-                                                                </option>
-                                                            ))}
-                                                        </select>
-                                                        <div className="flex-1 px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 truncate">
-                                                            {numericAmount > 0 ? (
-                                                                <>
-                                                                    {cardInstallments}x de{' '}
-                                                                    <span className="font-bold text-slate-900">
-                                                                        {formatCurrencyValue(
-                                                                            installmentAmounts[installmentAmounts.length - 1] || 0,
-                                                                            currency,
-                                                                        )}
-                                                                    </span>
-                                                                </>
-                                                            ) : (
-                                                                <span className="text-slate-400">Informe o valor</span>
-                                                            )}
-                                                        </div>
+                                                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                                                        {[
+                                                            { id: 'SINGLE' as const, label: 'À vista (1x)', sub: 'Cobrança única' },
+                                                            { id: 'INSTALLMENT' as const, label: 'Parcelado', sub: '2x a 48x na fatura' },
+                                                            { id: 'FIXED' as const, label: 'Fixo / Assinatura', sub: 'Despesa fixa mensal' },
+                                                        ].map((opt) => {
+                                                            const active = cardBillingMode === opt.id;
+                                                            return (
+                                                                <button
+                                                                    key={opt.id}
+                                                                    type="button"
+                                                                    onClick={() => {
+                                                                        setCardBillingMode(opt.id);
+                                                                        if (opt.id === 'INSTALLMENT' && cardInstallments < 2) {
+                                                                            setCardInstallments(2);
+                                                                        }
+                                                                        setCardSubmitError(null);
+                                                                    }}
+                                                                    className={`px-3 py-2 rounded-xl border text-left transition-all min-w-0 ${
+                                                                        active
+                                                                            ? opt.id === 'FIXED'
+                                                                                ? 'border-indigo-500 bg-indigo-50/80 text-indigo-900 shadow-sm'
+                                                                                : 'border-blue-600 bg-blue-50/70 text-blue-900 shadow-sm'
+                                                                            : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                                                                    }`}
+                                                                >
+                                                                    <p className="text-xs font-extrabold leading-tight truncate">{opt.label}</p>
+                                                                    <p className={`text-[10px] mt-0.5 truncate ${active ? 'opacity-80' : 'text-slate-400'}`}>
+                                                                        {opt.sub}
+                                                                    </p>
+                                                                </button>
+                                                            );
+                                                        })}
                                                     </div>
+
+                                                    {cardBillingMode === 'INSTALLMENT' && (
+                                                        <div className="flex flex-wrap items-center gap-2 pt-1">
+                                                            <select
+                                                                value={effectiveCardInstallments}
+                                                                onChange={(e) => setCardInstallments(Number(e.target.value))}
+                                                                className="w-24 shrink-0 px-3 py-2 bg-white border border-slate-200 rounded-xl text-sm font-bold text-slate-800 outline-none focus:ring-2 focus:ring-blue-500/20 focus:border-blue-400"
+                                                            >
+                                                                {Array.from({ length: 47 }, (_, i) => i + 2).map((n) => (
+                                                                    <option key={n} value={n}>
+                                                                        {n}x
+                                                                    </option>
+                                                                ))}
+                                                            </select>
+                                                            <div className="flex-1 min-w-[140px] px-3 py-2 bg-white border border-slate-200 rounded-xl text-xs font-semibold text-slate-700 whitespace-nowrap">
+                                                                {numericAmount > 0 ? (
+                                                                    <>
+                                                                        {effectiveCardInstallments}x de{' '}
+                                                                        <span className="font-bold text-slate-900">
+                                                                            {formatCurrencyValue(
+                                                                                installmentAmounts[installmentAmounts.length - 1] || 0,
+                                                                                currency,
+                                                                            )}
+                                                                        </span>
+                                                                    </>
+                                                                ) : (
+                                                                    <span className="text-slate-400">Informe o valor total</span>
+                                                                )}
+                                                            </div>
+                                                        </div>
+                                                    )}
+
+                                                    {cardBillingMode === 'FIXED' && (
+                                                        <div className="p-2.5 rounded-xl bg-indigo-50/80 border border-indigo-200 text-indigo-900 text-[11px] font-medium flex items-start gap-2">
+                                                            <svg className="w-4 h-4 text-indigo-600 shrink-0 mt-0.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                                                            </svg>
+                                                            <span>
+                                                                Classificado como <strong>Despesa Fixa</strong> (assinatura mensal sem parcelas — projeta cobranças mensais na fatura pelos próximos 12 meses).
+                                                            </span>
+                                                        </div>
+                                                    )}
                                                 </div>
                                             </div>
                                         )}
@@ -1003,9 +1182,9 @@ export function TransactionModal({
                                 )}
 
                                 {/* BOTTOM ROW: DATES */}
-                                <div className="flex gap-4">
+                                <div className="flex flex-col sm:flex-row gap-4 min-w-0">
                                     {/* DUE DATE OR PURCHASE DATE */}
-                                    <div className="flex-1">
+                                    <div className="flex-1 min-w-0">
                                         <label className="block text-[10px] font-bold text-gray-400 uppercase tracking-widest mb-1.5 ml-1">
                                             {isCardPurchaseActive ? 'Data da Compra' : 'Vencimento'}
                                         </label>
@@ -1019,11 +1198,17 @@ export function TransactionModal({
                                         {isCardPurchaseActive && cardSchedulePreview && (
                                             <div className="mt-1.5 ml-1 space-y-0.5">
                                                 <p className="text-xs font-bold text-blue-700">
-                                                    Fatura {formatInvoiceMonthBR(cardSchedulePreview.first.invoiceMonth)} • Vencimento {formatDateBR(cardSchedulePreview.first.dueDate)}
+                                                    {cardBillingMode === 'FIXED' ? '1ª Fatura ' : 'Fatura '}
+                                                    {formatInvoiceMonthBR(cardSchedulePreview.first.invoiceMonth)} • Vencimento {formatDateBR(cardSchedulePreview.first.dueDate)}
                                                 </p>
+                                                {cardBillingMode === 'FIXED' && (
+                                                    <p className="text-[11px] font-medium text-indigo-600">
+                                                        Assinatura mensal contínua (Despesa Fixa) • Cobrança todo mês na fatura
+                                                    </p>
+                                                )}
                                                 {cardSchedulePreview.last && (
                                                     <p className="text-[11px] font-medium text-slate-500">
-                                                        Parcelas 1/{cardInstallments} a {cardInstallments}/{cardInstallments} (faturas de {formatInvoiceMonthBR(cardSchedulePreview.first.invoiceMonth)} até {formatInvoiceMonthBR(cardSchedulePreview.last.invoiceMonth)})
+                                                        Parcelas 1/{effectiveCardInstallments} a {effectiveCardInstallments}/{effectiveCardInstallments} (faturas de {formatInvoiceMonthBR(cardSchedulePreview.first.invoiceMonth)} até {formatInvoiceMonthBR(cardSchedulePreview.last.invoiceMonth)})
                                                     </p>
                                                 )}
                                             </div>
@@ -1050,12 +1235,12 @@ export function TransactionModal({
 
                             {/* PURCHASE FORMAT & SPLIT (CREDIT CARD ONLY) */}
                             {isCardPurchaseActive && activeCreditCards.length > 0 && (
-                                <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-4">
+                                <div className="rounded-2xl border border-slate-200 bg-white p-4 space-y-4 min-w-0 w-full">
                                     <div>
                                         <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-2">
                                             Formato da Compra
                                         </label>
-                                        <div className="grid grid-cols-3 gap-2">
+                                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                                             {[
                                                 {
                                                     id: 'FULL' as CardPurchaseFormat,
@@ -1104,7 +1289,7 @@ export function TransactionModal({
                                     {(cardPurchaseFormat === 'THIRD_PARTY' || cardPurchaseFormat === 'MIXED') && (
                                         <div className="space-y-3 pt-1">
                                             {/* Split Mode Toggle */}
-                                            <div className="flex items-center justify-between gap-2">
+                                            <div className="flex flex-wrap items-center justify-between gap-2">
                                                 <span className="text-xs font-bold text-slate-700">
                                                     Rateio de Terceiros
                                                 </span>
@@ -1207,6 +1392,178 @@ export function TransactionModal({
                                             >
                                                 + Adicionar outro terceiro
                                             </button>
+
+                                            {/* Categoria do Reembolso (Receita) */}
+                                            <div className="relative z-[70]">
+                                                <label className="block text-[10px] font-bold text-slate-500 uppercase tracking-widest mb-1.5 ml-1">
+                                                    Categoria do Reembolso (Receita)
+                                                </label>
+                                                <div
+                                                    onClick={() => {
+                                                        setShowReimbursementCategoryDropdown(!showReimbursementCategoryDropdown);
+                                                        setShowCategoryDropdown(false);
+                                                    }}
+                                                    className="w-full px-3 py-2.5 bg-slate-50/80 border border-slate-200 rounded-xl text-sm font-medium outline-none transition-all cursor-pointer flex items-center justify-between hover:bg-slate-100"
+                                                >
+                                                    <div className="flex items-center gap-2 min-w-0">
+                                                        {reimbursementCategoryId ? (
+                                                            (() => {
+                                                                const cat = categories.find((c) => c.id === reimbursementCategoryId);
+                                                                return (
+                                                                    <>
+                                                                        <div
+                                                                            className="w-3 h-3 rounded-full shadow-sm shrink-0"
+                                                                            style={{ backgroundColor: getCategoryColorHex(cat?.color, '#10B981') }}
+                                                                        />
+                                                                        <span className="text-gray-900 truncate">{cat?.name || 'Categoria selecionada'}</span>
+                                                                    </>
+                                                                );
+                                                            })()
+                                                        ) : (
+                                                            <span className="text-gray-400 truncate">Selecione uma categoria de receita (opcional)...</span>
+                                                        )}
+                                                    </div>
+                                                    <div className="flex items-center gap-1.5 shrink-0">
+                                                        {reimbursementCategoryId && (
+                                                            <button
+                                                                type="button"
+                                                                onClick={(e) => {
+                                                                    e.stopPropagation();
+                                                                    setReimbursementCategoryId('');
+                                                                }}
+                                                                className="text-gray-400 hover:text-rose-500 p-0.5 rounded"
+                                                                title="Limpar categoria"
+                                                            >
+                                                                <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                                                                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M6 18L18 6M6 6l12 12" />
+                                                                </svg>
+                                                            </button>
+                                                        )}
+                                                        <svg
+                                                            className={`w-4 h-4 text-gray-400 transition-transform ${showReimbursementCategoryDropdown ? 'rotate-180' : ''}`}
+                                                            fill="none"
+                                                            viewBox="0 0 24 24"
+                                                            stroke="currentColor"
+                                                        >
+                                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                                                        </svg>
+                                                    </div>
+                                                </div>
+
+                                                {showReimbursementCategoryDropdown && (
+                                                    <>
+                                                        <div
+                                                            className="fixed inset-0 z-40"
+                                                            onClick={() => setShowReimbursementCategoryDropdown(false)}
+                                                        />
+                                                        <div className="absolute left-0 right-0 top-full mt-1 bg-white border border-gray-100 rounded-xl shadow-xl z-50 max-h-60 flex flex-col overflow-hidden animate-fadeIn">
+                                                            <div className="p-2 border-b border-gray-50 bg-gray-50/50">
+                                                                <input
+                                                                    type="text"
+                                                                    placeholder="Buscar categoria de receita..."
+                                                                    value={reimbursementCategorySearch}
+                                                                    onChange={(e) => setReimbursementCategorySearch(e.target.value)}
+                                                                    className="w-full px-3 py-1.5 bg-white border border-gray-200 rounded-lg text-sm outline-none focus:border-emerald-400"
+                                                                    autoFocus
+                                                                />
+                                                            </div>
+                                                            <div className="overflow-y-auto flex-1 p-1">
+                                                                {(() => {
+                                                                    const incomeCats = categories.filter((c) => c.type === 'INCOME');
+                                                                    const filtered = incomeCats.filter((c) =>
+                                                                        c.name.toLowerCase().includes(reimbursementCategorySearch.toLowerCase()),
+                                                                    );
+                                                                    const parents = filtered.filter((c) => !c.parentId);
+
+                                                                    if (reimbursementCategorySearch) {
+                                                                        return filtered.length > 0 ? (
+                                                                            filtered.map((cat) => (
+                                                                                <button
+                                                                                    key={cat.id}
+                                                                                    type="button"
+                                                                                    onClick={() => {
+                                                                                        setReimbursementCategoryId(cat.id);
+                                                                                        setShowReimbursementCategoryDropdown(false);
+                                                                                    }}
+                                                                                    className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 rounded-lg transition-colors flex items-center gap-2"
+                                                                                >
+                                                                                    <div
+                                                                                        className="w-2 h-2 rounded-full shrink-0"
+                                                                                        style={{ backgroundColor: getCategoryColorHex(cat.color, '#10B981') }}
+                                                                                    />
+                                                                                    <span className="text-gray-700">{cat.name}</span>
+                                                                                    {cat.parentId && (
+                                                                                        <span className="text-xs text-gray-400 ml-auto">Subcategoria</span>
+                                                                                    )}
+                                                                                </button>
+                                                                            ))
+                                                                        ) : (
+                                                                            <div className="p-3 text-center text-xs text-gray-400">
+                                                                                Nenhuma categoria de receita encontrada.
+                                                                            </div>
+                                                                        );
+                                                                    }
+
+                                                                    if (parents.length === 0) {
+                                                                        return (
+                                                                            <div className="p-3 text-center text-xs text-gray-400">
+                                                                                Nenhuma categoria de receita cadastrada.
+                                                                            </div>
+                                                                        );
+                                                                    }
+
+                                                                    return parents.map((parent) => {
+                                                                        const children = incomeCats.filter((c) => c.parentId === parent.id);
+                                                                        return (
+                                                                            <div key={parent.id} className="mb-1">
+                                                                                <button
+                                                                                    type="button"
+                                                                                    onClick={() => {
+                                                                                        setReimbursementCategoryId(parent.id);
+                                                                                        setShowReimbursementCategoryDropdown(false);
+                                                                                    }}
+                                                                                    className={`w-full text-left px-3 py-2 text-sm hover:bg-gray-50 rounded-lg transition-colors flex items-center gap-2 font-bold ${
+                                                                                        reimbursementCategoryId === parent.id
+                                                                                            ? 'bg-emerald-50 text-emerald-700'
+                                                                                            : 'text-gray-800'
+                                                                                    }`}
+                                                                                >
+                                                                                    <div
+                                                                                        className="w-2.5 h-2.5 rounded-full shadow-sm shrink-0"
+                                                                                        style={{ backgroundColor: getCategoryColorHex(parent.color, '#10B981') }}
+                                                                                    />
+                                                                                    {parent.name}
+                                                                                </button>
+                                                                                {children.map((child) => (
+                                                                                    <button
+                                                                                        key={child.id}
+                                                                                        type="button"
+                                                                                        onClick={() => {
+                                                                                            setReimbursementCategoryId(child.id);
+                                                                                            setShowReimbursementCategoryDropdown(false);
+                                                                                        }}
+                                                                                        className={`w-full text-left pl-8 pr-3 py-1.5 text-sm hover:bg-gray-50 rounded-lg transition-colors flex items-center gap-2 ${
+                                                                                            reimbursementCategoryId === child.id
+                                                                                                ? 'bg-emerald-50 text-emerald-600 font-bold'
+                                                                                                : 'text-gray-500'
+                                                                                        }`}
+                                                                                    >
+                                                                                        <div
+                                                                                            className="w-1.5 h-1.5 rounded-full opacity-60 shrink-0"
+                                                                                            style={{ backgroundColor: getCategoryColorHex(child.color || parent.color, '#10B981') }}
+                                                                                        />
+                                                                                        {child.name}
+                                                                                    </button>
+                                                                                ))}
+                                                                            </div>
+                                                                        );
+                                                                    });
+                                                                })()}
+                                                            </div>
+                                                        </div>
+                                                    </>
+                                                )}
+                                            </div>
 
                                             {/* Live Split Summary */}
                                             {numericAmount > 0 && (
@@ -1345,7 +1702,7 @@ export function TransactionModal({
                                                         const cat = categories.find(c => c.id === categoryId);
                                                         return (
                                                             <>
-                                                                <div className="w-3 h-3 rounded-full shadow-sm" style={{ backgroundColor: cat?.color || '#ccc' }} />
+                                                                <div className="w-3 h-3 rounded-full shadow-sm" style={{ backgroundColor: getCategoryColorHex(cat?.color, '#ccc') }} />
                                                                 <span className="text-gray-900">{cat?.name}</span>
                                                             </>
                                                         );
@@ -1392,7 +1749,7 @@ export function TransactionModal({
                                                                         onClick={() => { setCategoryId(cat.id); setShowCategoryDropdown(false); }}
                                                                         className="w-full text-left px-3 py-2 text-sm hover:bg-gray-50 rounded-lg transition-colors flex items-center gap-2"
                                                                     >
-                                                                        <div className="w-2 h-2 rounded-full" style={{ backgroundColor: cat.color }} />
+                                                                        <div className="w-2 h-2 rounded-full" style={{ backgroundColor: getCategoryColorHex(cat.color) }} />
                                                                         <span className="text-gray-700">{cat.name}</span>
                                                                         {cat.parentId && <span className="text-xs text-gray-400 ml-auto">Subcategoria</span>}
                                                                     </button>
@@ -1409,7 +1766,7 @@ export function TransactionModal({
                                                                             onClick={() => { setCategoryId(parent.id); setShowCategoryDropdown(false); }}
                                                                             className={`w-full text-left px-3 py-2 text-sm hover:bg-gray-50 rounded-lg transition-colors flex items-center gap-2 font-bold ${categoryId === parent.id ? 'bg-blue-50 text-blue-700' : 'text-gray-800'}`}
                                                                         >
-                                                                            <div className="w-2.5 h-2.5 rounded-full shadow-sm" style={{ backgroundColor: parent.color }} />
+                                                                            <div className="w-2.5 h-2.5 rounded-full shadow-sm" style={{ backgroundColor: getCategoryColorHex(parent.color) }} />
                                                                             {parent.name}
                                                                         </button>
                                                                         {children.map(child => (
@@ -1419,7 +1776,7 @@ export function TransactionModal({
                                                                                 onClick={() => { setCategoryId(child.id); setShowCategoryDropdown(false); }}
                                                                                 className={`w-full text-left pl-8 pr-3 py-1.5 text-sm hover:bg-gray-50 rounded-lg transition-colors flex items-center gap-2 ${categoryId === child.id ? 'bg-blue-50 text-blue-600 font-bold' : 'text-gray-500'}`}
                                                                             >
-                                                                                <div className="w-1.5 h-1.5 rounded-full opacity-50" style={{ backgroundColor: child.color || parent.color }} />
+                                                                                <div className="w-1.5 h-1.5 rounded-full opacity-50" style={{ backgroundColor: getCategoryColorHex(child.color || parent.color) }} />
                                                                                 {child.name}
                                                                             </button>
                                                                         ))}
@@ -1453,11 +1810,11 @@ export function TransactionModal({
                                 <button
                                     form="transaction-form"
                                     type="submit"
-                                    disabled={isCardPurchaseActive && activeCreditCards.length === 0}
+                                    disabled={isSubmitting || (isCardPurchaseActive && activeCreditCards.length === 0)}
                                     className="px-8 py-3 bg-gray-900 text-white font-bold rounded-xl hover:bg-gray-800 disabled:opacity-40 disabled:cursor-not-allowed transition-all shadow-xl shadow-gray-900/10 uppercase tracking-wider text-xs flex items-center justify-center gap-2"
                                 >
                                     <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M5 13l4 4L19 7" /></svg>
-                                    Salvar
+                                    {isSubmitting ? 'Salvando...' : 'Salvar'}
                                 </button>
                             </div>
                         </form>
@@ -1493,8 +1850,8 @@ export function TransactionModal({
                                             </div>
                                             {recurringType === 'INSTALLMENT' ? (
                                                 <div className="flex items-center gap-2">
-                                                    <input type="number" min="2" max="999" value={recurrenceCount} onChange={e => setRecurrenceCount(Number(e.target.value))} className="w-16 px-2 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-sm font-bold text-center outline-none focus:border-blue-500" />
-                                                    <span className="text-xs text-gray-500 font-medium">parcelas de R$ {(Number(amount || 0) / recurrenceCount).toFixed(2)}</span>
+                                                    <input type="number" min="2" max="999" value={recurrenceCount} onChange={e => setRecurrenceCount(Math.max(2, Number(e.target.value) || 2))} className="w-16 px-2 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-sm font-bold text-center outline-none focus:border-blue-500" />
+                                                    <span className="text-xs text-gray-500 font-medium">parcelas de R$ {(recurrenceCount > 0 ? Number(amount || 0) / recurrenceCount : 0).toFixed(2)}</span>
                                                 </div>
                                             ) : (
                                                 <p className="text-xs text-blue-500 bg-blue-50 p-2 rounded-lg">Lançamento por tempo <strong>indeterminado</strong>. O sistema gerará as recorrências automaticamente.</p>
@@ -1533,7 +1890,12 @@ export function TransactionModal({
                                     value={tagInput}
                                     onChange={e => setTagInput(e.target.value)}
                                     onFocus={() => setTagFocused(true)}
-                                    onBlur={() => setTimeout(() => setTagFocused(false), 150)}
+                                    onBlur={() => {
+                                        if (tagBlurTimerRef.current !== null) {
+                                            window.clearTimeout(tagBlurTimerRef.current);
+                                        }
+                                        tagBlurTimerRef.current = window.setTimeout(() => setTagFocused(false), 150);
+                                    }}
                                     onKeyDown={(e) => {
                                         if (e.key === 'Enter' || e.key === ',') {
                                             e.preventDefault();
@@ -1597,16 +1959,15 @@ export function TransactionModal({
                         <div>
                             <label className="block text-xs font-bold text-gray-400 uppercase tracking-widest mb-1.5">Comprovante</label>
 
-                            {receiptFile || initialData?.receiptUrl ? (
+                            {hasReceiptAttachment ? (
                                 <div className="flex items-center gap-3 p-2 bg-white border border-gray-200 rounded-xl shadow-sm">
                                     {/* Preview */}
                                     <div className="w-10 h-10 shrink-0 bg-gray-100 rounded-lg overflow-hidden flex items-center justify-center border border-gray-100 relative group">
-                                        {(receiptFile && receiptFile.type.startsWith('image/')) || (initialData?.receiptUrl && !receiptFile && (initialData.receiptUrl.match(/\.(jpg|jpeg|png|gif|webp)$/i) || !initialData.receiptUrl.toLowerCase().endsWith('.pdf'))) ? (
+                                        {isReceiptImage && safeReceiptPreviewUrl ? (
                                             <img
-                                                src={receiptFile ? URL.createObjectURL(receiptFile) : initialData?.receiptUrl}
+                                                src={safeReceiptPreviewUrl}
                                                 alt="Preview"
                                                 className="w-full h-full object-cover"
-                                                onLoad={(e) => { if (receiptFile) URL.revokeObjectURL((e.target as HTMLImageElement).src) }}
                                             />
                                         ) : (
                                             <svg className="w-5 h-5 text-gray-400" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12h6m-6 4h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z" /></svg>
@@ -1628,7 +1989,12 @@ export function TransactionModal({
                                         {/* Remove */}
                                         <button
                                             type="button"
-                                            onClick={() => { setReceiptFile(null); if (initialData) initialData.receiptUrl = undefined; }}
+                                            onClick={() => {
+                                                setReceiptFile(null);
+                                                setReceiptUrl(undefined);
+                                                setResolvedReceiptUrl(undefined);
+                                                setShowReceiptPreview(false);
+                                            }}
                                             className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded-lg transition-colors"
                                             title="Remover"
                                         >
@@ -1668,16 +2034,18 @@ export function TransactionModal({
                         <div className="flex items-center justify-between p-4 text-white bg-black/50">
                             <h3 className="font-bold text-lg">Visualização do Comprovante</h3>
                             <div className="flex items-center gap-4">
+                                {safeReceiptPreviewUrl && (
                                 <a
-                                    href={receiptFile ? URL.createObjectURL(receiptFile) : initialData?.receiptUrl}
+                                    href={safeReceiptPreviewUrl}
                                     download
                                     target="_blank"
-                                    rel="noreferrer"
+                                    rel="noopener noreferrer"
                                     className="p-2 hover:bg-white/10 rounded-full transition-colors text-gray-300 hover:text-white"
                                     title="Baixar Original"
                                 >
                                     <svg className="w-6 h-6" fill="none" viewBox="0 0 24 24" stroke="currentColor"><path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4-4m0 0l-4 4m4-4v12" /></svg>
                                 </a>
+                                )}
                                 <button
                                     onClick={() => setShowReceiptPreview(false)}
                                     className="p-2 hover:bg-white/20 rounded-full transition-colors text-gray-300 hover:text-white"
@@ -1690,15 +2058,20 @@ export function TransactionModal({
                         {/* Content */}
                         <div className="flex-1 flex items-center justify-center p-4 overflow-hidden" onClick={() => setShowReceiptPreview(false)}>
                             <div className="relative max-w-full max-h-full shadow-2xl rounded-lg overflow-hidden" onClick={e => e.stopPropagation()}>
-                                {(receiptFile && receiptFile.type.startsWith('image/')) || (initialData?.receiptUrl && !receiptFile && (initialData.receiptUrl.match(/\.(jpg|jpeg|png|gif|webp)$/i) || !initialData.receiptUrl.toLowerCase().endsWith('.pdf'))) ? (
+                                {!safeReceiptPreviewUrl ? (
+                                    <div className="bg-white text-gray-700 p-8 rounded-lg text-sm font-medium">
+                                        Não foi possível carregar o comprovante com segurança.
+                                    </div>
+                                ) : isReceiptImage ? (
                                     <img
-                                        src={receiptFile ? URL.createObjectURL(receiptFile) : initialData?.receiptUrl}
+                                        src={safeReceiptPreviewUrl}
                                         alt="Full Size"
                                         className="max-w-full max-h-[85vh] object-contain"
                                     />
                                 ) : (
                                     <iframe
-                                        src={receiptFile ? URL.createObjectURL(receiptFile) : initialData?.receiptUrl}
+                                        src={safeReceiptPreviewUrl}
+                                        sandbox="allow-same-origin"
                                         className="w-[80vw] h-[80vh] bg-white rounded-lg"
                                         title="Document Preview"
                                     />

@@ -1,5 +1,5 @@
 
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { User, Plan, PaymentStatus, AiKeyPolicy } from '../../types';
 import { authService } from '../../services/authService';
 import { dataService } from '../../services/dataService';
@@ -8,6 +8,20 @@ import { InvoiceList } from '../subscription/InvoiceList';
 import { Button } from '../ui/Button';
 import { supabase } from '../../lib/supabaseClient';
 import { AdminChangePasswordModal } from './AdminChangePasswordModal';
+import { getLocalTodayISO } from '../../services/dateUtils';
+
+const safeDateInputValue = (iso?: string | null): string => {
+    if (!iso) return getLocalTodayISO();
+    const d = new Date(iso);
+    if (!Number.isFinite(d.getTime())) return getLocalTodayISO();
+    return d.toISOString().split('T')[0];
+};
+
+const isDateExpired = (iso?: string | null, refNow = new Date()): boolean => {
+    if (!iso) return false;
+    const d = new Date(iso);
+    return Number.isFinite(d.getTime()) && d < refNow;
+};
 
 interface ClientManagementViewProps {
     user: User;
@@ -26,7 +40,7 @@ const ClientManagementView: React.FC<ClientManagementViewProps> = ({ user, onClo
     const [planId, setPlanId] = useState(user.planId || '');
     const [aiKeyPolicyOverride, setAiKeyPolicyOverride] = useState<AiKeyPolicy | ''>(user.aiKeyPolicyOverride || '');
     const [paymentStatus, setPaymentStatus] = useState(user.paymentStatus);
-    const [expirationDate, setExpirationDate] = useState(user.expirationDate.split('T')[0]);
+    const [expirationDate, setExpirationDate] = useState(safeDateInputValue(user.expirationDate));
     const [subscriptionPrice, setSubscriptionPrice] = useState(user.subscriptionPrice || 0);
     const [isLoading, setIsLoading] = useState(false);
     const [plans, setPlans] = useState<any[]>([]);
@@ -79,6 +93,12 @@ const ClientManagementView: React.FC<ClientManagementViewProps> = ({ user, onClo
 
         setIsLoading(true);
         try {
+            const parsedExp = expirationDate ? new Date(`${expirationDate}T23:59:59`) : null;
+            if (!parsedExp || !Number.isFinite(parsedExp.getTime())) {
+                alert('Data de vencimento inválida.');
+                setIsLoading(false);
+                return;
+            }
             await onSave(user.id, {
                 name,
                 email,
@@ -88,7 +108,7 @@ const ClientManagementView: React.FC<ClientManagementViewProps> = ({ user, onClo
                 planId,
                 aiKeyPolicyOverride: aiKeyPolicyOverride || null,
                 paymentStatus,
-                expirationDate: new Date(expirationDate).toISOString(),
+                expirationDate: parsedExp.toISOString(),
                 subscriptionPrice
             });
             onClose();
@@ -110,7 +130,7 @@ const ClientManagementView: React.FC<ClientManagementViewProps> = ({ user, onClo
                 </button>
                 <div>
                     <h2 className="text-2xl font-black text-gray-900">Gerenciar Cliente</h2>
-                    <p className="text-sm text-gray-500 font-medium">{user.name} â€¢ {user.email}</p>
+                    <p className="text-sm text-gray-500 font-medium">{user.name || 'Sem nome'} • {user.email}</p>
                 </div>
             </div>
 
@@ -477,10 +497,19 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser, onImpersona
         const totalRevenue = clientUsers.reduce((acc, u) => acc + (u.subscriptionPrice || 0), 0);
         const activeCount = clientUsers.filter(u => u.isActive).length;
         const now = new Date();
-        const overdueCount = clientUsers.filter(u => u.paymentStatus === 'OVERDUE' || new Date(u.expirationDate) < now).length;
+        const overdueCount = clientUsers.filter(u => u.paymentStatus === 'OVERDUE' || isDateExpired(u.expirationDate, now)).length;
 
         return { totalUsers: clientUsers.length, activeCount, overdueCount, totalRevenue };
     }, [users]);
+
+    const feedbackTimerRef = useRef<number | null>(null);
+    useEffect(() => {
+        return () => {
+            if (feedbackTimerRef.current !== null) {
+                window.clearTimeout(feedbackTimerRef.current);
+            }
+        };
+    }, []);
 
     const canChangePasswordFor = (targetUser: User): boolean => {
         if (!currentUser || (currentUser.role !== 'SUPER_ADMIN' && currentUser.role !== 'ADMIN')) {
@@ -493,8 +522,11 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser, onImpersona
     };
 
     const handlePasswordChangeSuccess = (targetUser: User) => {
-        setPasswordFeedback(`Senha de ${targetUser.name} (${targetUser.email}) atualizada com sucesso.`);
-        setTimeout(() => {
+        setPasswordFeedback(`Senha de ${targetUser.name || targetUser.email} (${targetUser.email}) atualizada com sucesso.`);
+        if (feedbackTimerRef.current !== null) {
+            window.clearTimeout(feedbackTimerRef.current);
+        }
+        feedbackTimerRef.current = window.setTimeout(() => {
             setPasswordFeedback(null);
         }, 5000);
     };
@@ -664,8 +696,7 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser, onImpersona
                         <tbody className="divide-y divide-gray-100">
                             {filteredUsers.map((user) => {
                                 const now = new Date();
-                                const expirationDate = new Date(user.expirationDate);
-                                const isExpired = now > expirationDate || user.paymentStatus === 'OVERDUE';
+                                const isExpired = isDateExpired(user.expirationDate, now) || user.paymentStatus === 'OVERDUE';
                                 const isStaff = user.role === 'ADMIN' || user.role === 'SUPER_ADMIN';
 
                                 let badge;
@@ -683,7 +714,7 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser, onImpersona
                                         <td className="px-6 py-4">
                                             <div className="flex items-center gap-3">
                                                 <div className="w-8 h-8 rounded-full bg-blue-100 flex items-center justify-center text-blue-600 font-bold text-xs shrink-0">
-                                                    {user.name.charAt(0).toUpperCase()}
+                                                    {(user.name || user.email || '?').charAt(0).toUpperCase()}
                                                 </div>
                                                 <div className="min-w-0">
                                                     <p className="font-semibold text-gray-900 truncate">{user.name}</p>
@@ -708,7 +739,7 @@ export const AdminUsers: React.FC<AdminUsersProps> = ({ currentUser, onImpersona
                                                 type="date"
                                                 disabled={isStaff}
                                                 className="border rounded px-2 py-1 text-sm bg-white"
-                                                value={new Date(user.expirationDate).toISOString().split('T')[0]}
+                                                value={safeDateInputValue(user.expirationDate)}
                                                 onChange={(e) => handleDateChange(user, e.target.value)}
                                             />
                                         </td>

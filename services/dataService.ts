@@ -22,8 +22,10 @@ import {
 } from './creditCardCalculator';
 import {
   ASSET_CATEGORY_CONFIG,
+  addMonthsPreserveDay,
   buildInstallmentSchedulePreview,
 } from './assetCalculator';
+import { getSafeUrl } from './uiUtils';
 
 
 const checkReadOnly = () => {
@@ -31,9 +33,14 @@ const checkReadOnly = () => {
     return;
   }
   const user = authService.getCurrentUser();
-  if (user && user.role === 'USER') {
-    const isOverdue = user.paymentStatus === 'OVERDUE' || new Date(user.expirationDate).getTime() < new Date().getTime();
-    if (isOverdue) {
+  if (user && user.role !== 'ADMIN' && user.role !== 'SUPER_ADMIN') {
+    const expTime = user.expirationDate ? new Date(user.expirationDate).getTime() : NaN;
+    const isExpired = Number.isFinite(expTime) && expTime < Date.now();
+    const isOverdueOrSuspended =
+      user.paymentStatus === 'OVERDUE' ||
+      user.paymentStatus === 'SUSPENDED' ||
+      isExpired;
+    if (isOverdueOrSuspended) {
       alert("Acesso Restrito: Você está no modo somente leitura. Regularize sua assinatura para fazer alterações nos dados.");
       throw new Error("Acesso Restrito (Somente Leitura).");
     }
@@ -137,19 +144,17 @@ export const dataService = {
       const mainTransactionId = dbPayload.id;
 
       if (transaction.recurringType === 'INSTALLMENT' && transaction.recurrenceCount && transaction.recurrenceCount > 1) {
-        const installmentValue = Number((transaction.amount / transaction.recurrenceCount).toFixed(2));
+        const installmentValue = roundMoney(transaction.amount / transaction.recurrenceCount);
         // Adjust first installment to match total exactly if round issues
-        const totalCalculated = installmentValue * transaction.recurrenceCount;
-        const diff = Number((transaction.amount - totalCalculated).toFixed(2));
+        const totalCalculated = roundMoney(installmentValue * transaction.recurrenceCount);
+        const diff = roundMoney(transaction.amount - totalCalculated);
 
         const transactionsToInsert = [];
 
         for (let i = 0; i < transaction.recurrenceCount; i++) {
-          const dateObj = new Date(transaction.date);
-          dateObj.setMonth(dateObj.getMonth() + i); // Add months
-          const dateStr = dateObj.toISOString().split('T')[0];
+          const dateStr = addMonthsPreserveDay(transaction.date, i);
 
-          const value = i === 0 ? installmentValue + diff : installmentValue;
+          const value = i === 0 ? roundMoney(installmentValue + diff) : installmentValue;
 
           transactionsToInsert.push({
             ...dbPayload,
@@ -171,9 +176,7 @@ export const dataService = {
         // Create for next 12 months
         const transactionsToInsert = [];
         for (let i = 0; i < 12; i++) {
-          const dateObj = new Date(transaction.date);
-          dateObj.setMonth(dateObj.getMonth() + i);
-          const dateStr = dateObj.toISOString().split('T')[0];
+          const dateStr = addMonthsPreserveDay(transaction.date, i);
 
           transactionsToInsert.push({
             ...dbPayload,
@@ -200,34 +203,48 @@ export const dataService = {
       console.error('Error creating transaction:', error.message);
       return null;
     }
-    return transaction;
+    return { ...transaction, id: dbPayload.id };
   },
 
   renameTag: async (userId: string, oldTag: string, newTag: string): Promise<void> => {
     checkReadOnly();
     // Select transactions that contain the old tag
     const { data, error } = await supabase.from('transactions').select('id, tags').eq('user_id', userId).contains('tags', [oldTag]);
-    if (error || !data) return;
-    
-    // Process sequentially (could use Promise.all for speed, but sequentially is safer for now)
+    if (error) {
+      console.error('Error fetching tags for rename:', error.message);
+      throw new Error(error.message);
+    }
+    if (!data) return;
+
     for (const t of data) {
         if (!t.tags) continue;
         const updatedTags = t.tags.map((tag: string) => tag.toLowerCase() === oldTag.toLowerCase() ? newTag : tag);
-        // avoid duplicates if newTag was already there
         const uniqueTags = Array.from(new Set(updatedTags));
-        await supabase.from('transactions').update({ tags: uniqueTags }).eq('id', t.id);
+        const { error: updErr } = await supabase.from('transactions').update({ tags: uniqueTags }).eq('id', t.id).eq('user_id', userId);
+        if (updErr) {
+          console.error('Error renaming tag:', updErr.message);
+          throw new Error(updErr.message);
+        }
     }
   },
 
   deleteTag: async (userId: string, tagToDelete: string): Promise<void> => {
     checkReadOnly();
     const { data, error } = await supabase.from('transactions').select('id, tags').eq('user_id', userId).contains('tags', [tagToDelete]);
-    if (error || !data) return;
-    
+    if (error) {
+      console.error('Error fetching tags for delete:', error.message);
+      throw new Error(error.message);
+    }
+    if (!data) return;
+
     for (const t of data) {
         if (!t.tags) continue;
         const updatedTags = t.tags.filter((tag: string) => tag.toLowerCase() !== tagToDelete.toLowerCase());
-        await supabase.from('transactions').update({ tags: updatedTags }).eq('id', t.id);
+        const { error: updErr } = await supabase.from('transactions').update({ tags: updatedTags }).eq('id', t.id).eq('user_id', userId);
+        if (updErr) {
+          console.error('Error deleting tag:', updErr.message);
+          throw new Error(updErr.message);
+        }
     }
   },
 
@@ -245,6 +262,8 @@ export const dataService = {
       to_account_id: transaction.toAccountId ?? null,
       payment_method_id: transaction.paymentMethodId ?? null,
       observation: transaction.observation,
+      tags: transaction.tags ?? null,
+      receipt_url: transaction.receiptUrl ?? null,
       is_recurring: transaction.isRecurring,
       recurring_type: transaction.recurringType,
       parent_id: transaction.parentId,
@@ -269,7 +288,10 @@ export const dataService = {
       .eq('id', transaction.id)
       .eq('user_id', userId);
 
-    if (error) console.error('Error updating transaction:', error.message);
+    if (error) {
+      console.error('Error updating transaction:', error.message);
+      throw new Error(error.message);
+    }
   },
 
   deleteTransaction: async (userId: string, id: string): Promise<void> => {
@@ -362,6 +384,7 @@ export const dataService = {
 
     if (error) {
       console.error('Error updating account:', error.message);
+      throw new Error(error.message);
     }
   },
 
@@ -376,7 +399,10 @@ export const dataService = {
       .eq('id', id)
       .eq('user_id', userId);
 
-    if (error) console.error('Error deleting account:', error.message);
+    if (error) {
+      console.error('Error deleting account:', error.message);
+      throw new Error(error.message);
+    }
   },
 
   // --- CATEGORIES ---
@@ -475,7 +501,10 @@ export const dataService = {
       .eq('id', category.id)
       .eq('user_id', userId);
 
-    if (error) console.error('Error updating category:', error.message);
+    if (error) {
+      console.error('Error updating category:', error.message);
+      throw new Error(error.message);
+    }
   },
 
   deleteCategory: async (userId: string, id: string): Promise<void> => {
@@ -486,7 +515,10 @@ export const dataService = {
       .eq('id', id)
       .eq('user_id', userId);
 
-    if (error) console.error('Error deleting category:', error.message);
+    if (error) {
+      console.error('Error deleting category:', error.message);
+      throw new Error(error.message);
+    }
   },
 
   getPaymentMethods: async (userId: string): Promise<PaymentMethod[]> => {
@@ -522,7 +554,10 @@ export const dataService = {
       .eq('id', id)
       .eq('user_id', userId);
 
-    if (error) console.error('Error deleting payment method:', error.message);
+    if (error) {
+      console.error('Error deleting payment method:', error.message);
+      throw new Error(error.message);
+    }
   },
 
   // Admin: Get all accounts from all users
@@ -561,20 +596,49 @@ export const dataService = {
 
   resetUserData: async (userId: string, deleteCategories: boolean): Promise<void> => {
     checkReadOnly();
-    await supabase.from('transactions').delete().eq('user_id', userId);
-    await supabase.from('asset_valuations').delete().eq('user_id', userId);
-    await supabase.from('assets').delete().eq('user_id', userId);
-    await supabase.from('accounts').update({ balance: 0, initial_balance: 0 }).eq('user_id', userId);
+    const tablesToClear = [
+      'transaction_splits',
+      'credit_card_invoice_payments',
+      'loan_payments',
+      'loans',
+      'transactions',
+      'credit_cards',
+      'asset_valuations',
+      'assets',
+      'contacts',
+      'description_suggestions',
+    ];
+
+    for (const table of tablesToClear) {
+      const { error } = await supabase.from(table).delete().eq('user_id', userId);
+      if (error) {
+        console.error(`Error resetting table ${table}:`, error.message);
+        throw new Error(`Erro ao limpar ${table}: ${error.message}`);
+      }
+    }
+
+    const { error: accResetErr } = await supabase
+      .from('accounts')
+      .update({ balance: 0, initial_balance: 0 })
+      .eq('user_id', userId);
+    if (accResetErr) {
+      console.error('Error resetting accounts:', accResetErr.message);
+      throw new Error(accResetErr.message);
+    }
+
     if (deleteCategories) {
-      await supabase.from('categories').delete().eq('user_id', userId);
+      const { error: catDelErr } = await supabase.from('categories').delete().eq('user_id', userId);
+      if (catDelErr) {
+        console.error('Error deleting categories during reset:', catDelErr.message);
+        throw new Error(catDelErr.message);
+      }
     }
   },
   uploadReceipt: async (userId: string, file: File): Promise<string | null> => {
     checkReadOnly();
     try {
-      const fileExt = file.name.split('.').pop();
-      const fileName = `${userId}/${crypto.randomUUID()}.${fileExt}`;
-      const filePath = `${fileName}`;
+      const fileExt = (file.name.split('.').pop() || 'bin').replace(/[^a-zA-Z0-9]/g, '') || 'bin';
+      const filePath = `${userId}/${crypto.randomUUID()}.${fileExt}`;
 
       const { error: uploadError } = await supabase.storage
         .from('receipts')
@@ -585,15 +649,48 @@ export const dataService = {
         return null;
       }
 
-      const { data } = supabase.storage
-        .from('receipts')
-        .getPublicUrl(filePath);
-
-      return data.publicUrl;
+      // Bucket 'receipts' é privado: persistimos apenas o path relativo e geramos Signed URLs na leitura
+      return filePath;
     } catch (error) {
       console.error('Upload exception:', error);
       return null;
     }
+  },
+  getReceiptSignedUrl: async (
+    receiptRef?: string | null,
+    expiresInSeconds = 3600,
+  ): Promise<string | null> => {
+    const raw = (receiptRef || '').trim();
+    if (!raw) return null;
+
+    let storagePath: string | null = null;
+
+    const legacyMatch = raw.match(/\/storage\/v1\/object\/(?:public|sign)\/receipts\/([^?]+)/i);
+    if (legacyMatch?.[1]) {
+      try {
+        storagePath = decodeURIComponent(legacyMatch[1]);
+      } catch {
+        storagePath = legacyMatch[1];
+      }
+    } else if (raw.startsWith('receipts://')) {
+      storagePath = raw.slice('receipts://'.length);
+    } else if (!/^[a-zA-Z][a-zA-Z\d+\-.]*:/.test(raw) && !raw.startsWith('//')) {
+      storagePath = raw.replace(/^\/+/, '');
+    }
+
+    if (storagePath) {
+      const { data, error } = await supabase.storage
+        .from('receipts')
+        .createSignedUrl(storagePath, expiresInSeconds);
+
+      if (error || !data?.signedUrl) {
+        console.error('Error creating signed URL for receipt:', error?.message);
+        return null;
+      }
+      return getSafeUrl(data.signedUrl) || null;
+    }
+
+    return getSafeUrl(raw) || null;
   },
   // --- PLANS ---
   getPlans: async (): Promise<Plan[]> => {
@@ -642,12 +739,31 @@ export const dataService = {
     fields: { cpfCnpj?: string; email?: string; phone?: string },
     excludeId?: string
   ): Promise<string | null> => {
-    const checks: { field: string; column: string; value: string }[] = [];
-
     if (fields.cpfCnpj?.trim()) {
       const cleaned = fields.cpfCnpj.replace(/\D/g, '');
-      if (cleaned) checks.push({ field: 'CPF/CNPJ', column: 'cpf_cnpj', value: fields.cpfCnpj.trim() });
+      if (cleaned) {
+        let cpfQuery = supabase
+          .from('contacts')
+          .select('id, cpf_cnpj')
+          .eq('user_id', userId)
+          .not('cpf_cnpj', 'is', null);
+
+        if (excludeId) cpfQuery = cpfQuery.neq('id', excludeId);
+
+        const { data: cpfRows, error: cpfErr } = await cpfQuery;
+        if (cpfErr) {
+          console.error('Error checking CPF/CNPJ duplicate:', cpfErr.message);
+          throw new Error(cpfErr.message);
+        }
+        const hasCpfDup = (cpfRows || []).some(
+          (row: any) => String(row.cpf_cnpj || '').replace(/\D/g, '') === cleaned,
+        );
+        if (hasCpfDup) return 'CPF/CNPJ';
+      }
     }
+
+    const checks: { field: string; column: string; value: string }[] = [];
+
     if (fields.email?.trim()) {
       checks.push({ field: 'E-mail', column: 'email', value: fields.email.trim().toLowerCase() });
     }
@@ -664,7 +780,11 @@ export const dataService = {
 
       if (excludeId) query = query.neq('id', excludeId);
 
-      const { data } = await query.limit(1);
+      const { data, error } = await query.limit(1);
+      if (error) {
+        console.error(`Error checking ${check.field} duplicate:`, error.message);
+        throw new Error(error.message);
+      }
       if (data && data.length > 0) return check.field;
     }
 
@@ -771,7 +891,10 @@ export const dataService = {
       .eq('id', id)
       .eq('user_id', userId);
 
-    if (error) console.error('Error deleting contact:', error.message);
+    if (error) {
+      console.error('Error deleting contact:', error.message);
+      throw new Error(error.message);
+    }
   },
 
   // --- DESCRIPTION SUGGESTIONS ---
@@ -806,6 +929,7 @@ export const dataService = {
 
     if (error) {
       console.error('Error adding description suggestion:', error.message);
+      throw new Error(error.message);
     }
   },
 
@@ -817,7 +941,10 @@ export const dataService = {
       .eq('id', id)
       .eq('user_id', userId);
 
-    if (error) console.error('Error deleting description suggestion:', error.message);
+    if (error) {
+      console.error('Error deleting description suggestion:', error.message);
+      throw new Error(error.message);
+    }
   },
 
   // --- LOANS (EMPRÉSTIMOS) ---
@@ -937,9 +1064,13 @@ export const dataService = {
         isRecurring: false,
         observation: `Capital emprestado: ${formatCurrencyBRL(principal)} | Juros: ${payload.interestRate}% / 30 dias | 1º vencimento: ${dueDate}${payload.notes ? ` | ${payload.notes}` : ''}`,
       });
-      if (tx?.id) {
-        createdTransactionId = tx.id;
+      if (!tx?.id) {
+        return {
+          ok: false,
+          error: 'Não foi possível registrar a saída do empréstimo no fluxo de caixa.',
+        };
       }
+      createdTransactionId = tx.id;
     }
 
     const { error } = await supabase.from('loans').insert([
@@ -967,6 +1098,13 @@ export const dataService = {
 
     if (error) {
       console.error('Error creating loan:', error.message);
+      if (createdTransactionId) {
+        await supabase
+          .from('transactions')
+          .delete()
+          .eq('id', createdTransactionId)
+          .eq('user_id', userId);
+      }
       return { ok: false, error: error.message };
     }
 
@@ -989,8 +1127,38 @@ export const dataService = {
   ): Promise<{ ok: boolean; error?: string }> => {
     checkReadOnly();
 
+    const { data: freshRow, error: freshErr } = await supabase
+      .from('loans')
+      .select('*')
+      .eq('id', loan.id)
+      .eq('user_id', userId)
+      .maybeSingle();
+
+    if (freshErr) {
+      return { ok: false, error: freshErr.message };
+    }
+    if (!freshRow) {
+      return { ok: false, error: 'Empréstimo não encontrado.' };
+    }
+
+    const freshLoan: Loan = {
+      ...loan,
+      contactId: freshRow.contact_id ?? undefined,
+      borrowerName: freshRow.borrower_name,
+      originalPrincipal: Number(freshRow.original_principal),
+      currentPrincipal: Number(freshRow.current_principal),
+      cyclePrincipal: Number(freshRow.cycle_principal),
+      interestRate: Number(freshRow.interest_rate),
+      lateFeeType: freshRow.late_fee_type as LoanLateFeeType,
+      lateFeeValue: Number(freshRow.late_fee_value),
+      startDate: freshRow.start_date,
+      dueDate: freshRow.due_date,
+      renewalsCount: Number(freshRow.renewals_count),
+      status: freshRow.status,
+    };
+
     const sim = simulateLoanPayment(
-      loan,
+      freshLoan,
       payload.paymentType,
       payload.paymentDate,
       payload.amount,
@@ -1014,7 +1182,7 @@ export const dataService = {
       }
 
       const tx = await dataService.createTransaction(userId, {
-        description: `${LOAN_PAYMENT_TYPE_LABELS[sim.paymentType]} - ${loan.borrowerName}`,
+        description: `${LOAN_PAYMENT_TYPE_LABELS[sim.paymentType]} - ${freshLoan.borrowerName}`,
         amount: sim.totalPaid,
         date: sim.paymentDate,
         paymentDate: sim.paymentDate,
@@ -1023,39 +1191,54 @@ export const dataService = {
         accountId: payload.accountId,
         categoryId: payload.categoryId || null,
         paymentMethodId: payload.paymentMethodId || null,
-        contactId: loan.contactId || null,
+        contactId: freshLoan.contactId || null,
         isRecurring: false,
         observation: `${breakdownParts.join(' | ')} | Saldo após: ${formatCurrencyBRL(sim.principalAfter)}${payload.notes ? ` | ${payload.notes}` : ''}`,
       });
-      if (tx?.id) {
-        transactionId = tx.id;
+      if (!tx?.id) {
+        return {
+          ok: false,
+          error: 'Não foi possível registrar o recebimento do empréstimo no fluxo de caixa.',
+        };
       }
+      transactionId = tx.id;
     }
 
-    const { error: paymentError } = await supabase.from('loan_payments').insert([
-      {
-        loan_id: loan.id,
-        user_id: userId,
-        payment_type: sim.paymentType,
-        payment_date: sim.paymentDate,
-        total_paid: sim.totalPaid,
-        late_fee_paid: sim.lateFeePaid,
-        interest_paid: sim.interestPaid,
-        principal_amortized: sim.principalAmortized,
-        days_overdue: sim.daysOverdue,
-        principal_before: sim.principalBefore,
-        principal_after: sim.principalAfter,
-        previous_due_date: sim.previousDueDate,
-        new_due_date: sim.newDueDate,
-        account_id: payload.accountId || null,
-        transaction_id: transactionId,
-        notes: payload.notes?.trim() || null,
-      },
-    ]);
+    const { data: insertedPayment, error: paymentError } = await supabase
+      .from('loan_payments')
+      .insert([
+        {
+          loan_id: freshLoan.id,
+          user_id: userId,
+          payment_type: sim.paymentType,
+          payment_date: sim.paymentDate,
+          total_paid: sim.totalPaid,
+          late_fee_paid: sim.lateFeePaid,
+          interest_paid: sim.interestPaid,
+          principal_amortized: sim.principalAmortized,
+          days_overdue: sim.daysOverdue,
+          principal_before: sim.principalBefore,
+          principal_after: sim.principalAfter,
+          previous_due_date: sim.previousDueDate,
+          new_due_date: sim.newDueDate,
+          account_id: payload.accountId || null,
+          transaction_id: transactionId,
+          notes: payload.notes?.trim() || null,
+        },
+      ])
+      .select('id')
+      .single();
 
-    if (paymentError) {
-      console.error('Error registering loan payment:', paymentError.message);
-      return { ok: false, error: paymentError.message };
+    if (paymentError || !insertedPayment) {
+      console.error('Error registering loan payment:', paymentError?.message);
+      if (transactionId) {
+        await supabase
+          .from('transactions')
+          .delete()
+          .eq('id', transactionId)
+          .eq('user_id', userId);
+      }
+      return { ok: false, error: paymentError?.message || 'Erro ao registrar pagamento.' };
     }
 
     const { error: loanUpdateError } = await supabase
@@ -1069,11 +1252,23 @@ export const dataService = {
         paid_off_at: sim.newStatus === 'PAID_OFF' ? sim.paymentDate : null,
         updated_at: new Date().toISOString(),
       })
-      .eq('id', loan.id)
+      .eq('id', freshLoan.id)
       .eq('user_id', userId);
 
     if (loanUpdateError) {
       console.error('Error updating loan after payment:', loanUpdateError.message);
+      await supabase
+        .from('loan_payments')
+        .delete()
+        .eq('id', insertedPayment.id)
+        .eq('user_id', userId);
+      if (transactionId) {
+        await supabase
+          .from('transactions')
+          .delete()
+          .eq('id', transactionId)
+          .eq('user_id', userId);
+      }
       return { ok: false, error: loanUpdateError.message };
     }
 
@@ -1088,7 +1283,10 @@ export const dataService = {
       .eq('id', loanId)
       .eq('user_id', userId);
 
-    if (error) console.error('Error deleting loan:', error.message);
+    if (error) {
+      console.error('Error deleting loan:', error.message);
+      throw new Error(error.message);
+    }
   },
 
   // =====================================================
@@ -1497,12 +1695,16 @@ export const dataService = {
       return { ok: false, error: 'Selecione a conta de origem do pagamento.' };
     }
 
-    const { data: cardRow } = await supabase
+    const { data: cardRow, error: cardErr } = await supabase
       .from('credit_cards')
       .select('id, name')
       .eq('id', payload.creditCardId)
       .eq('user_id', userId)
-      .single();
+      .maybeSingle();
+
+    if (cardErr || !cardRow) {
+      return { ok: false, error: 'Cartão de crédito não encontrado ou sem permissão.' };
+    }
 
     const txId = crypto.randomUUID();
     const { error: txErr } = await supabase.from('transactions').insert([
@@ -1573,6 +1775,15 @@ export const dataService = {
         .is('parent_id', null),
     ]);
 
+    if (paymentsRes.error) {
+      console.error('Error fetching invoice payments after pay:', paymentsRes.error.message);
+      return { ok: false, error: paymentsRes.error.message };
+    }
+    if (invoiceTxRes.error) {
+      console.error('Error fetching invoice items after pay:', invoiceTxRes.error.message);
+      return { ok: false, error: invoiceTxRes.error.message };
+    }
+
     const totalPaid = roundMoney(
       (paymentsRes.data || []).reduce((acc: number, p: any) => acc + Number(p.amount || 0), 0),
     );
@@ -1587,7 +1798,7 @@ export const dataService = {
         .map((t: any) => t.id);
 
       if (pendingIds.length > 0) {
-        await supabase
+        const { error: settleErr } = await supabase
           .from('transactions')
           .update({
             status: 'PAID',
@@ -1595,6 +1806,10 @@ export const dataService = {
           })
           .in('id', pendingIds)
           .eq('user_id', userId);
+        if (settleErr) {
+          console.error('Error settling invoice transactions:', settleErr.message);
+          return { ok: false, error: settleErr.message };
+        }
       }
     }
 
@@ -1626,6 +1841,20 @@ export const dataService = {
         .eq('user_id', userId);
       if (delTxErr) {
         console.error('Error deleting linked invoice payment transaction:', delTxErr.message);
+        await supabase.from('credit_card_invoice_payments').insert([
+          {
+            id: payment.id,
+            credit_card_id: payment.creditCardId,
+            user_id: userId,
+            invoice_month: payment.invoiceMonth,
+            amount: payment.amount,
+            payment_date: payment.paymentDate,
+            account_id: payment.accountId ?? null,
+            transaction_id: payment.transactionId ?? null,
+            notes: payment.notes ?? null,
+          },
+        ]);
+        return { ok: false, error: delTxErr.message };
       }
     }
 
@@ -1648,6 +1877,15 @@ export const dataService = {
         .is('parent_id', null),
     ]);
 
+    if (paymentsRes.error) {
+      console.error('Error fetching remaining invoice payments:', paymentsRes.error.message);
+      return { ok: false, error: paymentsRes.error.message };
+    }
+    if (invoiceTxRes.error) {
+      console.error('Error fetching invoice items on reversal:', invoiceTxRes.error.message);
+      return { ok: false, error: invoiceTxRes.error.message };
+    }
+
     const remainingPaid = roundMoney(
       (paymentsRes.data || []).reduce((acc: number, p: any) => acc + Number(p.amount || 0), 0),
     );
@@ -1662,7 +1900,7 @@ export const dataService = {
         .map((t: any) => t.id);
 
       if (paidIds.length > 0) {
-        await supabase
+        const { error: reopenErr } = await supabase
           .from('transactions')
           .update({
             status: 'PENDING',
@@ -1670,6 +1908,10 @@ export const dataService = {
           })
           .in('id', paidIds)
           .eq('user_id', userId);
+        if (reopenErr) {
+          console.error('Error reopening invoice items:', reopenErr.message);
+          return { ok: false, error: reopenErr.message };
+        }
       }
     }
 
@@ -1963,19 +2205,34 @@ export const dataService = {
       return { ok: false, error: 'O valor de mercado não pode ser negativo.' };
     }
 
-    const { error: valErr } = await supabase.from('asset_valuations').insert([
-      {
-        asset_id: assetId,
-        user_id: userId,
-        valuation_date: valuationDate,
-        market_value: normalizedValue,
-        notes: notes?.trim() || null,
-      },
-    ]);
+    const { data: assetRow, error: assetCheckErr } = await supabase
+      .from('assets')
+      .select('id')
+      .eq('id', assetId)
+      .eq('user_id', userId)
+      .maybeSingle();
 
-    if (valErr) {
-      console.error('Error recording asset valuation:', valErr.message);
-      return { ok: false, error: valErr.message };
+    if (assetCheckErr || !assetRow) {
+      return { ok: false, error: 'Bem/ativo não encontrado ou sem permissão.' };
+    }
+
+    const { data: insertedVal, error: valErr } = await supabase
+      .from('asset_valuations')
+      .insert([
+        {
+          asset_id: assetId,
+          user_id: userId,
+          valuation_date: valuationDate,
+          market_value: normalizedValue,
+          notes: notes?.trim() || null,
+        },
+      ])
+      .select('id')
+      .single();
+
+    if (valErr || !insertedVal) {
+      console.error('Error recording asset valuation:', valErr?.message);
+      return { ok: false, error: valErr?.message || 'Erro ao registrar avaliação.' };
     }
 
     const { error: assetErr } = await supabase
@@ -1990,6 +2247,11 @@ export const dataService = {
 
     if (assetErr) {
       console.error('Error updating asset market value:', assetErr.message);
+      await supabase
+        .from('asset_valuations')
+        .delete()
+        .eq('id', insertedVal.id)
+        .eq('user_id', userId);
       return { ok: false, error: assetErr.message };
     }
 

@@ -42,6 +42,15 @@ export const CreditCardInvoicePayModal: React.FC<CreditCardInvoicePayModalProps>
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const amountInputRef = useRef<HTMLInputElement | null>(null);
+  const focusTimerRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (focusTimerRef.current !== null) {
+        window.clearTimeout(focusTimerRef.current);
+      }
+    };
+  }, []);
 
   useEffect(() => {
     if (!isOpen || !card || !invoice) return;
@@ -85,7 +94,10 @@ export const CreditCardInvoicePayModal: React.FC<CreditCardInvoicePayModalProps>
 
   const handleSelectCustomAmount = () => {
     setAmountMode('CUSTOM');
-    setTimeout(() => {
+    if (focusTimerRef.current !== null) {
+      window.clearTimeout(focusTimerRef.current);
+    }
+    focusTimerRef.current = window.setTimeout(() => {
       amountInputRef.current?.focus();
     }, 30);
   };

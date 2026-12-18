@@ -51,7 +51,6 @@ import { authService } from "./services/authService";
 import { dataService } from "./services/dataService";
 import { PaymentWall } from "./components/subscription/PaymentWall";
 import { SuspensionBanner } from "./components/subscription/SuspensionBanner";
-import { useSubscriptionManager } from "./controllers/SubscriptionController";
 import { ConfirmModal } from "./components/ui/ConfirmModal";
 import { RecurrenceEditSummary } from "./components/ui/RecurrenceEditSummary";
 import {
@@ -81,6 +80,15 @@ const DEFAULT_PERMISSIONS: UserPermissions = {
   viewSettings: true,
 };
 
+const RESTRICTED_PERMISSIONS: UserPermissions = {
+  viewDashboard: true,
+  manageTransactions: false,
+  manageAccounts: false,
+  manageCategories: false,
+  viewReports: false,
+  viewSettings: false,
+};
+
 type ViewState =
   | "DASHBOARD"
   | "TRANSACTIONS"
@@ -102,15 +110,8 @@ type ViewState =
   | "CREDIT_CARDS";
 
 export default function App() {
-  const [currentUser, setCurrentUser] = useState<User | null>(
-    authService.getCurrentUser(),
-  );
-  const [impersonatedOriginalAdmin, setImpersonatedOriginalAdmin] = useState<User | null>(
-    () => authService.getImpersonatedAdmin(),
-  );
-  const { handlePaymentSimulation } = useSubscriptionManager(
-    currentUser || undefined,
-  );
+  const [currentUser, setCurrentUser] = useState<User | null>(null);
+  const [impersonatedOriginalAdmin, setImpersonatedOriginalAdmin] = useState<User | null>(null);
   const [loadingData, setLoadingData] = useState(false);
   const [isInitialLoading, setIsInitialLoading] = useState(true);
 
@@ -189,14 +190,44 @@ export default function App() {
   const closeScopeModal = () =>
     setScopeModal((prev) => ({ ...prev, isOpen: false }));
 
+  const resetWorkspaceState = () => {
+    setTransactions([]);
+    setAccounts([]);
+    setCategories([]);
+    setPaymentMethods([]);
+    setContacts([]);
+    setLoans([]);
+    setAssets([]);
+    setCreditCards([]);
+    setCreditCardInvoicePayments([]);
+    setTransactionSplits([]);
+    setDescriptionSuggestions([]);
+    setDashboardConfig(DEFAULT_DASHBOARD_CONFIG);
+    setEditingTransaction(null);
+    setTransactionViewFilters(undefined);
+    setIsModalOpen(false);
+    setModalInitialCardId(undefined);
+    setConfirmModal({
+      isOpen: false,
+      title: "",
+      message: "",
+      onConfirm: () => {},
+      variant: "danger",
+    });
+    setScopeModal({
+      isOpen: false,
+      action: "delete",
+      target: null,
+      onConfirm: () => {},
+    });
+  };
+
   useEffect(() => {
     const initSession = async () => {
       try {
         const user = await authService.getSessionUser();
         const storedAdmin = authService.getImpersonatedAdmin();
-        if (storedAdmin) {
-          setImpersonatedOriginalAdmin(storedAdmin);
-        }
+        setImpersonatedOriginalAdmin(storedAdmin);
         if (user) {
           setCurrentUser(user);
           const effectiveId = user.ownerId || user.id;
@@ -207,11 +238,13 @@ export default function App() {
         } else {
           setCurrentUser(null);
           setImpersonatedOriginalAdmin(null);
+          resetWorkspaceState();
         }
       } catch (error) {
         console.error("Session init error", error);
         setCurrentUser(null);
         setImpersonatedOriginalAdmin(null);
+        resetWorkspaceState();
       } finally {
         setIsInitialLoading(false);
       }
@@ -222,7 +255,15 @@ export default function App() {
   const handleStartImpersonation = async (targetUser: User) => {
     if (!currentUser) return;
     const adminUser = impersonatedOriginalAdmin || currentUser;
+    if (
+      (adminUser.role !== "ADMIN" && adminUser.role !== "SUPER_ADMIN") ||
+      adminUser.isActive === false
+    ) {
+      alert("Acesso negado: apenas administradores ativos podem impersonar contas.");
+      return;
+    }
     authService.startImpersonation(adminUser, targetUser);
+    resetWorkspaceState();
     setImpersonatedOriginalAdmin(adminUser);
     setCurrentUser(targetUser);
     setActiveView("DASHBOARD");
@@ -231,6 +272,7 @@ export default function App() {
 
   const handleStopImpersonation = async () => {
     const originalAdmin = authService.stopImpersonation();
+    resetWorkspaceState();
     if (originalAdmin) {
       setImpersonatedOriginalAdmin(null);
       setCurrentUser(originalAdmin);
@@ -268,7 +310,15 @@ export default function App() {
       setTransactionSplits(splits || []);
 
       const savedConfig = localStorage.getItem(`config_${userId}`);
-      if (savedConfig) setDashboardConfig(JSON.parse(savedConfig));
+      if (savedConfig) {
+        try {
+          setDashboardConfig(JSON.parse(savedConfig));
+        } catch {
+          setDashboardConfig(DEFAULT_DASHBOARD_CONFIG);
+        }
+      } else {
+        setDashboardConfig(DEFAULT_DASHBOARD_CONFIG);
+      }
     } catch (error) {
       console.error("Error fetching data", error);
     } finally {
@@ -328,10 +378,14 @@ export default function App() {
     }
 
     let finalReceiptUrl = transactionData.receiptUrl;
+    const effectiveId = currentUser.ownerId || currentUser.id;
 
     if (file) {
-      const url = await dataService.uploadReceipt(currentUser.id, file);
-      if (url) finalReceiptUrl = url;
+      const url = await dataService.uploadReceipt(effectiveId, file);
+      if (!url) {
+        throw new Error("Não foi possível enviar o comprovante. Tente novamente.");
+      }
+      finalReceiptUrl = url;
     }
 
     const payload = {
@@ -376,7 +430,6 @@ export default function App() {
         await applyTransactionEdit(original, payload, "CURRENT");
       }
     } else if (data.creditCardId) {
-      const effectiveId = currentUser.ownerId || currentUser.id;
       const res = await dataService.createCreditCardPurchase(effectiveId, {
         creditCardId: data.creditCardId,
         description: data.description,
@@ -396,14 +449,13 @@ export default function App() {
         receiptUrl: finalReceiptUrl,
       });
       if (!res.ok) {
-        alert(res.error || "Não foi possível lançar a compra no cartão.");
-        return;
+        throw new Error(res.error || "Não foi possível lançar a compra no cartão.");
       }
       await fetchData(effectiveId);
     } else {
-      await dataService.createTransaction(currentUser.id, payload);
+      await dataService.createTransaction(effectiveId, payload);
       // Balance is automatically recalculated by database trigger
-      await fetchData(currentUser.ownerId || currentUser.id);
+      await fetchData(effectiveId);
     }
     setIsModalOpen(false);
     setEditingTransaction(null);
@@ -416,6 +468,7 @@ export default function App() {
     scope: RecurrenceScope,
   ) => {
     if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
     const affected = getTransactionsByScope(transactions, editingTransaction, scope);
 
     if (affected.some((t) => t.id === editingTransaction.id)) {
@@ -444,7 +497,7 @@ export default function App() {
         for (const child of children) {
           if (child.status !== payload.status) {
             const updatedChild = { ...child, status: payload.status };
-            await dataService.updateTransaction(currentUser.id, updatedChild);
+            await dataService.updateTransaction(effectiveId, updatedChild);
           }
         }
       }
@@ -464,15 +517,15 @@ export default function App() {
                  + (parseFloat(String(payload.amount)) || 0);
 
                if (totalPaidByChildren >= parent.amount - 0.01) {
-               await dataService.updateTransaction(currentUser.id, { ...parent, status: "PAID" });
+               await dataService.updateTransaction(effectiveId, { ...parent, status: "PAID" });
                }
             } else if (payload.status === "PENDING") {
-               await dataService.updateTransaction(currentUser.id, { ...parent, status: "PENDING" });
+               await dataService.updateTransaction(effectiveId, { ...parent, status: "PENDING" });
             }
          }
       }
 
-      await dataService.updateTransaction(currentUser.id, updatedTx);
+      await dataService.updateTransaction(effectiveId, updatedTx);
     }
 
     // Propagate shared fields to the other records of the group.
@@ -483,7 +536,7 @@ export default function App() {
       const dayChanged = payload.date.slice(8, 10) !== editingTransaction.date.slice(8, 10);
       await Promise.all(
         others.map((t) =>
-          dataService.updateTransaction(currentUser.id, {
+          dataService.updateTransaction(effectiveId, {
             ...t,
             description: payload.description,
             amount: payload.amount,
@@ -514,7 +567,6 @@ export default function App() {
       );
     }
 
-    const effectiveId = currentUser.ownerId || currentUser.id;
     const assetIdsToSync = new Set<string>();
     if (editingTransaction.assetId) assetIdsToSync.add(editingTransaction.assetId);
     if (payload.assetId) assetIdsToSync.add(payload.assetId);
@@ -577,7 +629,7 @@ export default function App() {
             if (linkedAssetId) assetIdsToSync.add(linkedAssetId);
           }
           // Balance is automatically recalculated by database trigger
-          await dataService.deleteTransactions(currentUser.id, [...ids]);
+          await dataService.deleteTransactions(effectiveId, [...ids]);
           for (const assetId of assetIdsToSync) {
             await dataService.syncAssetPaidOffStatus(effectiveId, assetId);
           }
@@ -639,7 +691,7 @@ export default function App() {
               ? transactions.find((p) => p.id === target.parentId)?.assetId
               : undefined);
           // Balance is automatically recalculated by database trigger
-          await dataService.deleteTransaction(currentUser.id, id);
+          await dataService.deleteTransaction(effectiveId, id);
           if (affectedAssetId) {
             await dataService.syncAssetPaidOffStatus(effectiveId, affectedAssetId);
           }
@@ -657,10 +709,11 @@ export default function App() {
 
   const handleResetData = async (deleteCategories: boolean) => {
     if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
     try {
       setLoadingData(true);
-      await dataService.resetUserData(currentUser.id, deleteCategories);
-      await fetchData(currentUser.ownerId || currentUser.id);
+      await dataService.resetUserData(effectiveId, deleteCategories);
+      await fetchData(effectiveId);
       alert("Dados zerados com sucesso!");
     } catch (error) {
       console.error("Erro ao zerar dados:", error);
@@ -682,13 +735,17 @@ export default function App() {
     file?: File,
   ) => {
     if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
     const parentTx = transactions.find((t) => t.id === id);
     if (!parentTx) return;
 
     let finalReceiptUrl = undefined;
     if (file) {
-      const url = await dataService.uploadReceipt(currentUser.id, file);
-      if (url) finalReceiptUrl = url;
+      const url = await dataService.uploadReceipt(effectiveId, file);
+      if (!url) {
+        throw new Error("Não foi possível enviar o comprovante. Tente novamente.");
+      }
+      finalReceiptUrl = url;
     }
 
     const siblings = transactions.filter((t) => t.parentId === parentTx.id);
@@ -709,7 +766,7 @@ export default function App() {
         status: "PAID" as const,
       };
 
-      await dataService.updateTransaction(currentUser.id, updatedParent);
+      await dataService.updateTransaction(effectiveId, updatedParent);
       
     } else {
       // Create child
@@ -730,17 +787,16 @@ export default function App() {
         isRecurring: false,
       };
 
-      await dataService.createTransaction(currentUser.id, childTx);
+      await dataService.createTransaction(effectiveId, childTx);
 
       const totalPaidAfter = totalPaidBefore + actualAmount;
       if (totalPaidAfter >= parentTx.amount - 0.01) {
-        await dataService.updateTransaction(currentUser.id, {
+        await dataService.updateTransaction(effectiveId, {
           ...parentTx,
           status: "PAID",
         });
       }
     }
-    const effectiveId = currentUser.ownerId || currentUser.id;
     if (parentTx.assetId) {
       await dataService.syncAssetPaidOffStatus(effectiveId, parentTx.assetId);
     }
@@ -763,13 +819,13 @@ export default function App() {
       if (children.length > 0) {
         for (const child of children) {
           if (child.status !== newStatus) {
-            await dataService.updateTransaction(currentUser.id, { ...child, status: newStatus });
+            await dataService.updateTransaction(effectiveId, { ...child, status: newStatus });
           }
         }
       }
 
       // 2. Update the target itself
-      await dataService.updateTransaction(currentUser.id, { ...target, status: newStatus });
+      await dataService.updateTransaction(effectiveId, { ...target, status: newStatus });
 
       // 3. If it's a child, sync to parent
       const parent = target.parentId
@@ -786,9 +842,9 @@ export default function App() {
           + (newStatus === "PAID" ? target.amount : 0);
 
         if (newStatus === "PAID" && allSiblingsPaid && totalPaidByChildren >= parent.amount - 0.01) {
-          await dataService.updateTransaction(currentUser.id, { ...parent, status: "PAID" });
+          await dataService.updateTransaction(effectiveId, { ...parent, status: "PAID" });
         } else if (newStatus === "PENDING") {
-          await dataService.updateTransaction(currentUser.id, { ...parent, status: "PENDING" });
+          await dataService.updateTransaction(effectiveId, { ...parent, status: "PENDING" });
         }
       }
 
@@ -864,9 +920,10 @@ export default function App() {
 
   const handleAddAccount = async (data: Omit<Account, "id">) => {
     if (!currentUser) return;
-    const result = await dataService.createAccount(currentUser.id, data);
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    const result = await dataService.createAccount(effectiveId, data);
     if (result) {
-      await fetchData(currentUser.ownerId || currentUser.id);
+      await fetchData(effectiveId);
     } else {
       alert(
         "Erro ao salvar conta. Verifique os logs do console para detalhes.",
@@ -876,35 +933,40 @@ export default function App() {
 
   const handleEditAccount = async (id: string, data: Omit<Account, "id">) => {
     if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
     const updatedAccount: Account = { ...data, id };
-    await dataService.updateAccount(currentUser.id, updatedAccount);
-    await fetchData(currentUser.ownerId || currentUser.id);
+    await dataService.updateAccount(effectiveId, updatedAccount);
+    await fetchData(effectiveId);
   };
 
   const handleDeleteAccount = async (id: string) => {
     if (!currentUser) return;
-    await dataService.deleteAccount(currentUser.id, id);
-    await fetchData(currentUser.ownerId || currentUser.id);
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    await dataService.deleteAccount(effectiveId, id);
+    await fetchData(effectiveId);
   };
 
   const handleAddCategory = async (data: Omit<Category, "id">) => {
     if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
     const newCategory: Category = { ...data, id: crypto.randomUUID() };
-    await dataService.createCategory(currentUser.id, newCategory);
-    await fetchData(currentUser.ownerId || currentUser.id);
+    await dataService.createCategory(effectiveId, newCategory);
+    await fetchData(effectiveId);
   };
 
   const handleEditCategory = async (id: string, data: Omit<Category, "id">) => {
     if (!currentUser) return;
+    const effectiveId = currentUser.ownerId || currentUser.id;
     const updatedCategory: Category = { ...data, id };
-    await dataService.updateCategory(currentUser.id, updatedCategory);
-    await fetchData(currentUser.ownerId || currentUser.id);
+    await dataService.updateCategory(effectiveId, updatedCategory);
+    await fetchData(effectiveId);
   };
 
   const handleDeleteCategory = async (id: string) => {
     if (!currentUser) return;
-    await dataService.deleteCategory(currentUser.id, id);
-    await fetchData(currentUser.ownerId || currentUser.id);
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    await dataService.deleteCategory(effectiveId, id);
+    await fetchData(effectiveId);
   };
 
   useEffect(() => {
@@ -930,51 +992,47 @@ export default function App() {
     } catch (e) {
       console.error("Logout error", e);
     } finally {
-      // Clear local state
       setImpersonatedOriginalAdmin(null);
       setCurrentUser(null);
-      setTransactions([]);
-      setAccounts([]);
-      setCategories([]);
-      setAssets([]);
-      setCreditCards([]);
-      setCreditCardInvoicePayments([]);
-      setTransactionSplits([]);
-      setModalInitialCardId(undefined);
+      resetWorkspaceState();
       setActiveView("DASHBOARD");
-      // Force reload to ensure clean memory and auth state
       window.location.reload();
     }
   };
 
   const handleAddPaymentMethod = async (name: string) => {
     if (!currentUser) return;
-    await dataService.createPaymentMethod(currentUser.id, name);
-    await fetchData(currentUser.ownerId || currentUser.id);
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    await dataService.createPaymentMethod(effectiveId, name);
+    await fetchData(effectiveId);
   };
 
   const handleDeletePaymentMethod = async (id: string) => {
     if (!currentUser) return;
-    await dataService.deletePaymentMethod(currentUser.id, id);
-    await fetchData(currentUser.ownerId || currentUser.id);
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    await dataService.deletePaymentMethod(effectiveId, id);
+    await fetchData(effectiveId);
   };
 
   const handleDeleteDescriptionSuggestion = async (id: string) => {
     if (!currentUser) return;
-    await dataService.deleteDescriptionSuggestion(currentUser.ownerId || currentUser.id, id);
-    await fetchData(currentUser.ownerId || currentUser.id);
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    await dataService.deleteDescriptionSuggestion(effectiveId, id);
+    await fetchData(effectiveId);
   };
 
   const handleRenameTag = async (oldTag: string, newTag: string) => {
     if (!currentUser) return;
-    await dataService.renameTag(currentUser.id, oldTag, newTag);
-    await fetchData(currentUser.ownerId || currentUser.id);
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    await dataService.renameTag(effectiveId, oldTag, newTag);
+    await fetchData(effectiveId);
   };
 
   const handleDeleteTag = async (tag: string) => {
     if (!currentUser) return;
-    await dataService.deleteTag(currentUser.id, tag);
-    await fetchData(currentUser.ownerId || currentUser.id);
+    const effectiveId = currentUser.ownerId || currentUser.id;
+    await dataService.deleteTag(effectiveId, tag);
+    await fetchData(effectiveId);
   };
 
   // ---- CONTACT HANDLERS ----
@@ -1254,11 +1312,23 @@ export default function App() {
   }
 
   if (!currentUser) return <AuthScreen onLogin={handleLogin} />;
-  const permissions = currentUser.activePermissions || DEFAULT_PERMISSIONS;
+  const permissions =
+    currentUser.activePermissions ||
+    (currentUser.ownerId ? RESTRICTED_PERMISSIONS : DEFAULT_PERMISSIONS);
+
+  const renderRestrictedView = () => (
+    <div className="bg-white rounded-2xl border border-gray-100 p-8 text-center max-w-md mx-auto mt-12 shadow-sm">
+      <h3 className="text-lg font-bold text-gray-900 mb-2">Acesso Restrito</h3>
+      <p className="text-sm text-gray-500">
+        Seu perfil não possui permissão para acessar este módulo. Solicite ao proprietário da conta caso precise desta funcionalidade.
+      </p>
+    </div>
+  );
 
   const renderView = () => {
     switch (activeView) {
       case "DASHBOARD":
+        if (!permissions.viewDashboard) return renderRestrictedView();
         return (
           <DashboardV2
             summary={financialSummary}
@@ -1267,14 +1337,17 @@ export default function App() {
             categories={categories}
             user={currentUser}
             onTransactionClick={(t) => {
+              if (!permissions.manageTransactions) return;
               setActiveView("TRANSACTIONS");
               setEditingTransaction(t);
               setIsModalOpen(true);
             }}
-            onOpenNewTransaction={(type) =>
-              handleOpenTransactionModal(type || "EXPENSE")
-            }
+            onOpenNewTransaction={(type) => {
+              if (!permissions.manageTransactions) return;
+              handleOpenTransactionModal(type || "EXPENSE");
+            }}
             onNavigateToTransactions={(start, end, highlightId) => {
+              if (!permissions.manageTransactions) return;
               setTransactionViewFilters({ start, end, highlightId });
               setActiveView("TRANSACTIONS");
             }}
@@ -1282,6 +1355,7 @@ export default function App() {
         );
       // case 'DASHBOARD_V2': REMOVED
       case "TRANSACTIONS":
+        if (!permissions.manageTransactions) return renderRestrictedView();
         return (
           <div className="h-full w-full">
             <TransactionList
@@ -1306,6 +1380,7 @@ export default function App() {
           </div>
         );
       case "CONTACTS":
+        if (!permissions.manageTransactions) return renderRestrictedView();
         return (
           <div className="w-full">
             <ContactManager
@@ -1323,6 +1398,7 @@ export default function App() {
         );
 
       case "CREDIT_CARDS":
+        if (!permissions.manageTransactions) return renderRestrictedView();
         return (
           <div className="w-full">
             <CreditCardManager
@@ -1345,6 +1421,7 @@ export default function App() {
         );
 
       case "LOANS":
+        if (!permissions.manageTransactions) return renderRestrictedView();
         return (
           <div className="w-full">
             <LoanManager
@@ -1362,6 +1439,7 @@ export default function App() {
         );
 
       case "ASSETS":
+        if (!permissions.manageTransactions) return renderRestrictedView();
         return (
           <div className="w-full">
             <AssetManager
@@ -1387,6 +1465,7 @@ export default function App() {
         );
 
       case "ACCOUNTS":
+        if (!permissions.manageAccounts) return renderRestrictedView();
         return (
           <div className="w-full">
             <AccountList
@@ -1399,6 +1478,7 @@ export default function App() {
           </div>
         );
       case "CATEGORIES":
+        if (!permissions.manageCategories) return renderRestrictedView();
         return (
           <div className="w-full">
             <CategoryManager
@@ -1406,10 +1486,15 @@ export default function App() {
               onAdd={handleAddCategory}
               onEdit={handleEditCategory}
               onDelete={handleDeleteCategory}
+              onRefreshCategories={async () => {
+                const cats = await dataService.getCategories(currentUser.ownerId || currentUser.id);
+                setCategories(cats || []);
+              }}
             />
           </div>
         );
       case "TAGS":
+        if (!permissions.manageTransactions) return renderRestrictedView();
         return (
           <div className="w-full">
             <TagManager
@@ -1420,18 +1505,17 @@ export default function App() {
           </div>
         );
       case "REPORTS":
+        if (!permissions.viewReports) return renderRestrictedView();
         return (
-          permissions.viewReports && (
-            <div className="w-full">
-              <Reports
-                transactions={transactions}
-                categories={categories}
-                user={currentUser}
-                assets={assets}
-                accounts={accounts}
-              />
-            </div>
-          )
+          <div className="w-full">
+            <Reports
+              transactions={transactions}
+              categories={categories}
+              user={currentUser}
+              assets={assets}
+              accounts={accounts}
+            />
+          </div>
         );
       case "ADMIN_DASHBOARD":
         return (
@@ -1611,7 +1695,7 @@ export default function App() {
                 />
               ) : (
                 <span className="text-white font-bold text-sm">
-                  {currentUser.name.charAt(0).toUpperCase()}
+                  {(currentUser.name || currentUser.email || "?").charAt(0).toUpperCase()}
                 </span>
               )}
             </div>
@@ -1698,51 +1782,75 @@ export default function App() {
             /* MENUS PARA USUÁRIOS NORMAIS */
             <>
               {[
-                {
-                  view: "DASHBOARD",
-                  label: "Dashboard",
-                  icon: "M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z",
-                },
-                {
-                  view: "TRANSACTIONS",
-                  label: "Lançamentos",
-                  icon: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2",
-                },
-                {
-                  view: "ACCOUNTS",
-                  label: "Contas",
-                  icon: "M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z",
-                },
-                {
-                  view: "CREDIT_CARDS",
-                  label: "Cartões",
-                  icon: "M2.25 8.25h19.5M2.25 9h19.5m-16.5 5.25h6m-6 2.25h3m-3.75 3h15a2.25 2.25 0 002.25-2.25V6.75A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25v10.5A2.25 2.25 0 004.5 19.5z",
-                },
-                {
-                  view: "CATEGORIES",
-                  label: "Categorias",
-                  icon: "M7 7h.01M7 11h.01M7 15h.01M11 7h8M11 11h8M11 15h8",
-                },
-                {
-                  view: "TAGS",
-                  label: "Tags",
-                  icon: "M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z",
-                },
-                {
-                  view: "CONTACTS",
-                  label: "Contatos",
-                  icon: "M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z",
-                },
-                {
-                  view: "LOANS",
-                  label: "Empréstimos",
-                  icon: "M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z",
-                },
-                {
-                  view: "ASSETS",
-                  label: "Patrimônio",
-                  icon: "M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4",
-                },
+                ...(permissions.viewDashboard
+                  ? [
+                      {
+                        view: "DASHBOARD",
+                        label: "Dashboard",
+                        icon: "M9 19v-6a2 2 0 00-2-2H5a2 2 0 00-2 2v6a2 2 0 002 2h2a2 2 0 002-2zm0 0V9a2 2 0 012-2h2a2 2 0 012 2v10m-6 0a2 2 0 002 2h2a2 2 0 002-2m0 0V5a2 2 0 012-2h2a2 2 0 012 2v14a2 2 0 01-2 2h-2a2 2 0 01-2-2z",
+                      },
+                    ]
+                  : []),
+                ...(permissions.manageTransactions
+                  ? [
+                      {
+                        view: "TRANSACTIONS",
+                        label: "Lançamentos",
+                        icon: "M9 5H7a2 2 0 00-2 2v12a2 2 0 002 2h10a2 2 0 002-2V7a2 2 0 00-2-2h-2M9 5a2 2 0 002 2h2a2 2 0 002-2M9 5a2 2 0 012-2h2a2 2 0 012 2",
+                      },
+                    ]
+                  : []),
+                ...(permissions.manageAccounts
+                  ? [
+                      {
+                        view: "ACCOUNTS",
+                        label: "Contas",
+                        icon: "M3 10h18M7 15h1m4 0h1m-7 4h12a3 3 0 003-3V8a3 3 0 00-3-3H6a3 3 0 00-3 3v8a3 3 0 003 3z",
+                      },
+                    ]
+                  : []),
+                ...(permissions.manageTransactions
+                  ? [
+                      {
+                        view: "CREDIT_CARDS",
+                        label: "Cartões",
+                        icon: "M2.25 8.25h19.5M2.25 9h19.5m-16.5 5.25h6m-6 2.25h3m-3.75 3h15a2.25 2.25 0 002.25-2.25V6.75A2.25 2.25 0 0019.5 4.5h-15a2.25 2.25 0 00-2.25 2.25v10.5A2.25 2.25 0 004.5 19.5z",
+                      },
+                    ]
+                  : []),
+                ...(permissions.manageCategories
+                  ? [
+                      {
+                        view: "CATEGORIES",
+                        label: "Categorias",
+                        icon: "M7 7h.01M7 11h.01M7 15h.01M11 7h8M11 11h8M11 15h8",
+                      },
+                    ]
+                  : []),
+                ...(permissions.manageTransactions
+                  ? [
+                      {
+                        view: "TAGS",
+                        label: "Tags",
+                        icon: "M7 7h.01M7 3h5c.512 0 1.024.195 1.414.586l7 7a2 2 0 010 2.828l-7 7a2 2 0 01-2.828 0l-7-7A1.994 1.994 0 013 12V7a4 4 0 014-4z",
+                      },
+                      {
+                        view: "CONTACTS",
+                        label: "Contatos",
+                        icon: "M17 20h5v-2a3 3 0 00-5.356-1.857M17 20H7m10 0v-2c0-.656-.126-1.283-.356-1.857M7 20H2v-2a3 3 0 015.356-1.857M7 20v-2c0-.656.126-1.283.356-1.857m0 0a5.002 5.002 0 019.288 0M15 7a3 3 0 11-6 0 3 3 0 016 0zm6 3a2 2 0 11-4 0 2 2 0 014 0zM7 10a2 2 0 11-4 0 2 2 0 014 0z",
+                      },
+                      {
+                        view: "LOANS",
+                        label: "Empréstimos",
+                        icon: "M12 8c-1.657 0-3 .895-3 2s1.343 2 3 2 3 .895 3 2-1.343 2-3 2m0-8c1.11 0 2.08.402 2.599 1M12 8V7m0 1v8m0 0v1m0-1c-1.11 0-2.08-.402-2.599-1M21 12a9 9 0 11-18 0 9 9 0 0118 0z",
+                      },
+                      {
+                        view: "ASSETS",
+                        label: "Patrimônio",
+                        icon: "M19 21V5a2 2 0 00-2-2H7a2 2 0 00-2 2v16m14 0h2m-2 0h-5m-9 0H3m2 0h5M9 7h1m-1 4h1m4-4h1m-1 4h1m-5 10v-5a1 1 0 011-1h2a1 1 0 011 1v5m-4 0h4",
+                      },
+                    ]
+                  : []),
                 ...(permissions.viewReports
                   ? [
                       {
@@ -1915,17 +2023,20 @@ export default function App() {
       {currentUser && !impersonatedOriginalAdmin && (
         <PaymentWall
           user={currentUser}
-          onSimulatePayment={() =>
-            handlePaymentSimulation(currentUser).then((updated) => {
-              setCurrentUser(updated);
-              // Force reload or data fetch could go here
-              alert("Pagamento simulado com sucesso! Acesso liberado.");
-            })
-          }
+          onRefreshStatus={async () => {
+            const refreshed = await authService.getSessionUser();
+            if (refreshed) {
+              setCurrentUser(refreshed);
+              if (refreshed.paymentStatus !== "SUSPENDED") {
+                await fetchData(refreshed.ownerId || refreshed.id);
+              }
+            }
+          }}
+          onLogout={handleLogout}
         />
       )}
 
-      {/* MODAL DE TRANSAÃ‡ÃƒO (EXPANSÍVEL) */}
+      {/* MODAL DE TRANSAÇÃO (EXPANSÍVEL) */}
       <TransactionModal
         isOpen={isModalOpen}
         onClose={() => {
@@ -1948,7 +2059,7 @@ export default function App() {
         onCreateContact={handleCreateContactInline}
       />
 
-      {/* MODAL DE CONFIRMAÃ‡ÃƒO */}
+      {/* MODAL DE CONFIRMAÇÃO */}
       <RecurrenceScopeModal
         isOpen={scopeModal.isOpen}
         action={scopeModal.action}

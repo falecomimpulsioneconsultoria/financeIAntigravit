@@ -1,19 +1,22 @@
 import { getEffectiveAiPolicyInfo } from './lib/channels/aiKeyResolver.js';
 import { encryptSecret } from './lib/channels/crypto.js';
 import { getServiceSupabase } from './lib/channels/supabaseAdmin.js';
+import { buildCorsHeaders, checkRateLimit } from './lib/security.js';
 
-const CORS_HEADERS: Record<string, string> = {
-  'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-  'Access-Control-Allow-Headers': 'Content-Type, Authorization',
-};
+function getCorsHeaders(request: Request): Record<string, string> {
+  return buildCorsHeaders(
+    request,
+    'GET, POST, OPTIONS',
+    'Content-Type, Authorization',
+  );
+}
 
-function jsonResponse(body: unknown, status = 200): Response {
+function jsonResponse(request: Request, body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'Content-Type': 'application/json',
-      ...CORS_HEADERS,
+      ...getCorsHeaders(request),
     },
   });
 }
@@ -25,7 +28,7 @@ async function authenticateRequest(
   if (!authHeader.startsWith('Bearer ')) {
     return {
       ok: false,
-      response: jsonResponse({ error: 'Token de autenticação ausente.' }, 401),
+      response: jsonResponse(request, { error: 'Token de autenticação ausente.' }, 401),
     };
   }
 
@@ -33,7 +36,7 @@ async function authenticateRequest(
   if (!token) {
     return {
       ok: false,
-      response: jsonResponse({ error: 'Token de autenticação inválido.' }, 401),
+      response: jsonResponse(request, { error: 'Token de autenticação inválido.' }, 401),
     };
   }
 
@@ -42,15 +45,39 @@ async function authenticateRequest(
   if (error || !data?.user?.id) {
     return {
       ok: false,
-      response: jsonResponse({ error: 'Sessão inválida ou expirada.' }, 401),
+      response: jsonResponse(request, { error: 'Sessão inválida ou expirada.' }, 401),
+    };
+  }
+
+  const { data: profile, error: profError } = await supabase
+    .from('profiles')
+    .select('id, is_active, payment_status')
+    .eq('id', data.user.id)
+    .maybeSingle();
+
+  const profileRow = profile as {
+    id: string;
+    is_active?: boolean | null;
+    payment_status?: string | null;
+  } | null;
+
+  if (
+    profError ||
+    !profileRow ||
+    profileRow.is_active === false ||
+    profileRow.payment_status === 'SUSPENDED'
+  ) {
+    return {
+      ok: false,
+      response: jsonResponse(request, { error: 'Conta desativada ou suspensa.' }, 403),
     };
   }
 
   return { ok: true, userId: data.user.id };
 }
 
-export async function OPTIONS(): Promise<Response> {
-  return new Response(null, { status: 204, headers: CORS_HEADERS });
+export async function OPTIONS(request: Request): Promise<Response> {
+  return new Response(null, { status: 204, headers: getCorsHeaders(request) });
 }
 
 let cachedTelegramBotUsername: string | null | undefined = undefined;
@@ -102,14 +129,20 @@ export async function GET(request: Request): Promise<Response> {
       resolveTelegramBotUsername(),
     ]);
 
-    return jsonResponse({
+    return jsonResponse(request, {
       ...policyInfo,
       telegramBotUsername: botUsername,
     });
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Erro ao consultar configurações de IA.';
-    return jsonResponse({ error: message }, 500);
+    console.error(
+      '[api/channel-settings][GET]',
+      err instanceof Error ? err.message : err,
+    );
+    return jsonResponse(
+      request,
+      { error: 'Erro ao consultar configurações de IA.' },
+      500,
+    );
   }
 }
 
@@ -118,6 +151,15 @@ export async function POST(request: Request): Promise<Response> {
     const auth = await authenticateRequest(request);
     if ('response' in auth) return auth.response;
 
+    const rl = checkRateLimit(`ch-settings:${auth.userId}`, 30, 60_000);
+    if (!rl.allowed) {
+      return jsonResponse(
+        request,
+        { error: 'Muitas requisições. Aguarde alguns instantes e tente novamente.' },
+        429,
+      );
+    }
+
     const body = (await request.json()) as {
       aiKeyMode?: 'PLATFORM' | 'USER_BYOK';
       geminiApiKey?: string;
@@ -125,6 +167,32 @@ export async function POST(request: Request): Promise<Response> {
     };
 
     const supabase = getServiceSupabase();
+    const currentPolicyInfo = await getEffectiveAiPolicyInfo(supabase, auth.userId);
+    const hasSubmittedKey =
+      typeof body.geminiApiKey === 'string' && Boolean(body.geminiApiKey.trim());
+
+    if (
+      currentPolicyInfo.effectivePolicy === 'PLATFORM' &&
+      (body.aiKeyMode === 'USER_BYOK' || hasSubmittedKey)
+    ) {
+      return jsonResponse(
+        request,
+        { error: 'Seu plano utiliza exclusivamente a chave de IA da plataforma.' },
+        403,
+      );
+    }
+
+    if (
+      currentPolicyInfo.effectivePolicy === 'USER_BYOK' &&
+      body.aiKeyMode === 'PLATFORM'
+    ) {
+      return jsonResponse(
+        request,
+        { error: 'Seu plano exige o uso de chave própria do Gemini (BYOK).' },
+        400,
+      );
+    }
+
     const nowIso = new Date().toISOString();
 
     const { data: existing } = await supabase
@@ -134,11 +202,15 @@ export async function POST(request: Request): Promise<Response> {
       .maybeSingle();
 
     let nextMode: 'PLATFORM' | 'USER_BYOK' =
-      body.aiKeyMode === 'USER_BYOK'
+      currentPolicyInfo.effectivePolicy === 'USER_BYOK'
         ? 'USER_BYOK'
-        : body.aiKeyMode === 'PLATFORM'
+        : currentPolicyInfo.effectivePolicy === 'PLATFORM'
           ? 'PLATFORM'
-          : (existing?.ai_key_mode as 'PLATFORM' | 'USER_BYOK') || 'PLATFORM';
+          : body.aiKeyMode === 'USER_BYOK'
+            ? 'USER_BYOK'
+            : body.aiKeyMode === 'PLATFORM'
+              ? 'PLATFORM'
+              : (existing?.ai_key_mode as 'PLATFORM' | 'USER_BYOK') || 'PLATFORM';
 
     let nextEncrypted: string | null =
       (existing?.encrypted_gemini_key as string | null) ?? null;
@@ -147,20 +219,21 @@ export async function POST(request: Request): Promise<Response> {
     if (body.removeKey) {
       nextEncrypted = null;
       nextLast4 = null;
-      if (!body.aiKeyMode) {
+      if (!body.aiKeyMode && currentPolicyInfo.effectivePolicy !== 'USER_BYOK') {
         nextMode = 'PLATFORM';
       }
-    } else if (typeof body.geminiApiKey === 'string' && body.geminiApiKey.trim()) {
-      const cleanedKey = body.geminiApiKey.trim();
+    } else if (hasSubmittedKey) {
+      const cleanedKey = body.geminiApiKey!.trim();
       if (cleanedKey.length < 20) {
         return jsonResponse(
+          request,
           { error: 'A chave da API Gemini informada parece curta demais.' },
           400,
         );
       }
       nextEncrypted = encryptSecret(cleanedKey);
       nextLast4 = cleanedKey.slice(-4);
-      if (!body.aiKeyMode) {
+      if (!body.aiKeyMode && currentPolicyInfo.effectivePolicy !== 'PLATFORM') {
         nextMode = 'USER_BYOK';
       }
     }
@@ -177,14 +250,25 @@ export async function POST(request: Request): Promise<Response> {
     );
 
     if (upsertError) {
-      return jsonResponse({ error: upsertError.message }, 500);
+      console.error('[api/channel-settings][UPSERT]', upsertError.message);
+      return jsonResponse(
+        request,
+        { error: 'Erro interno ao salvar configurações de IA.' },
+        500,
+      );
     }
 
     const updatedInfo = await getEffectiveAiPolicyInfo(supabase, auth.userId);
-    return jsonResponse({ ok: true, ...updatedInfo });
+    return jsonResponse(request, { ok: true, ...updatedInfo });
   } catch (err) {
-    const message =
-      err instanceof Error ? err.message : 'Erro ao salvar configurações de IA.';
-    return jsonResponse({ error: message }, 500);
+    console.error(
+      '[api/channel-settings][POST]',
+      err instanceof Error ? err.message : err,
+    );
+    return jsonResponse(
+      request,
+      { error: 'Erro ao salvar configurações de IA.' },
+      500,
+    );
   }
 }
