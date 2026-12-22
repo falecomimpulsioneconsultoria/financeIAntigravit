@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Button } from './ui/Button';
 import { McpApiKey, mcpKeyService } from '../services/mcpKeyService';
+import { McpClientGuides } from './McpClientGuides';
 
 interface McpKeysTabProps {
   userId: string;
@@ -261,6 +262,8 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
           </div>
         </div>
       )}
+
+      <McpClientGuides mcpBaseUrl={mcpBaseUrl} apiKey={newlyCreatedKey} />
 
       {/* Existing Connections List */}
       <div className="space-y-3">
