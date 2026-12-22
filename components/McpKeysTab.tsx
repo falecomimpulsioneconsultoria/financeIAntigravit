@@ -260,10 +260,12 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
               </div>
             </div>
           </div>
+
+          <McpClientGuides mcpBaseUrl={mcpBaseUrl} apiKey={newlyCreatedKey} />
         </div>
       )}
 
-      <McpClientGuides mcpBaseUrl={mcpBaseUrl} apiKey={newlyCreatedKey} />
+      {!newlyCreatedKey && <McpClientGuides mcpBaseUrl={mcpBaseUrl} />}
 
       {/* Existing Connections List */}
       <div className="space-y-3">

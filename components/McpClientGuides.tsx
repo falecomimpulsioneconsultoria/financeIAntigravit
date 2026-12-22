@@ -197,7 +197,7 @@ export const McpClientGuides: React.FC<McpClientGuidesProps> = ({ mcpBaseUrl, ap
         <h4 className="text-sm font-bold text-gray-800">Configuração por aplicativo</h4>
         <p className="text-xs text-gray-500 mt-0.5">
           {apiKey
-            ? 'Os exemplos abaixo já contêm a chave que você acabou de gerar.'
+            ? 'Código completo já com a sua chave. Escolha o aplicativo, copie e cole.'
             : <>Substitua <Code>{KEY_PLACEHOLDER}</Code> pela chave gerada acima.</>}
         </p>
       </div>
