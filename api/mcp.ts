@@ -1,28 +1,37 @@
-import crypto from 'node:crypto';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import { WebStandardStreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js';
 import type { AppConfig } from '../mcp-server/src/config.js';
 import { FinancesSupabaseManager } from '../mcp-server/src/supabase.js';
 import { createFinancesMcpServer } from '../mcp-server/src/server.js';
 import {
-  buildCorsHeaders,
   checkRateLimit,
   getClientIp,
   timingSafeEqualStr,
 } from './lib/security.js';
+import {
+  type AccessTokenPayload,
+  OAUTH_PREFIX,
+  buildWwwAuthenticateHeader,
+  decryptOAuthToken,
+  getPublicBaseUrl,
+  isAcceptedResource,
+  sha256Hex,
+  validateActiveMcpKeyHash,
+} from './lib/mcpOAuth.js';
 
-function getCorsHeaders(request: Request): Record<string, string> {
-  return buildCorsHeaders(
-    request,
-    'GET, POST, DELETE, OPTIONS',
-    'Content-Type, Authorization, Mcp-Session-Id, Mcp-Protocol-Version, x-api-key',
-    'Mcp-Session-Id',
-  );
+function getCorsHeaders(): Record<string, string> {
+  return {
+    'Access-Control-Allow-Origin': '*',
+    'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS',
+    'Access-Control-Allow-Headers':
+      'Content-Type, Authorization, Accept, Mcp-Session-Id, Mcp-Protocol-Version, x-api-key',
+    'Access-Control-Expose-Headers': 'Mcp-Session-Id, WWW-Authenticate',
+  };
 }
 
-function withCors(request: Request, response: Response): Response {
+function withCors(response: Response): Response {
   const headers = new Headers(response.headers);
-  for (const [key, value] of Object.entries(getCorsHeaders(request))) {
+  for (const [key, value] of Object.entries(getCorsHeaders())) {
     headers.set(key, value);
   }
   return new Response(response.body, {
@@ -37,7 +46,16 @@ function jsonError(
   status: number,
   code: number,
   message: string,
+  oauthErrCode?: 'invalid_token',
 ): Response {
+  const extraHeaders: Record<string, string> = {};
+  if (status === 401) {
+    extraHeaders['WWW-Authenticate'] = buildWwwAuthenticateHeader(
+      request,
+      oauthErrCode,
+    );
+  }
+
   return new Response(
     JSON.stringify({
       jsonrpc: '2.0',
@@ -48,19 +66,16 @@ function jsonError(
       status,
       headers: {
         'Content-Type': 'application/json',
-        ...getCorsHeaders(request),
+        ...getCorsHeaders(),
+        ...extraHeaders,
       },
     },
   );
 }
 
-function sha256Hex(value: string): string {
-  return crypto.createHash('sha256').update(value).digest('hex');
-}
-
 function extractRequestToken(request: Request): string | null {
   const authHeader = request.headers.get('authorization') || '';
-  if (authHeader.startsWith('Bearer ')) {
+  if (authHeader.toLowerCase().startsWith('bearer ')) {
     const t = authHeader.slice(7).trim();
     if (t) return t;
   }
@@ -75,7 +90,9 @@ function loadVercelConfig(): AppConfig {
   const supabaseUrl =
     process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
   const supabaseAnonKey =
-    process.env.SUPABASE_ANON_KEY || process.env.VITE_SUPABASE_ANON_KEY || undefined;
+    process.env.SUPABASE_ANON_KEY ||
+    process.env.VITE_SUPABASE_ANON_KEY ||
+    undefined;
   const supabaseServiceRoleKey =
     process.env.SUPABASE_SERVICE_ROLE_KEY || undefined;
 
@@ -128,7 +145,13 @@ async function resolveManagerForRequest(
   config: AppConfig,
 ): Promise<
   | { ok: true; db: FinancesSupabaseManager }
-  | { ok: false; status: number; code: number; message: string }
+  | {
+      ok: false;
+      status: number;
+      code: number;
+      message: string;
+      oauthErrCode?: 'invalid_token';
+    }
 > {
   const token = extractRequestToken(request);
   const hasMultiTenant = Boolean(config.supabaseServiceRoleKey);
@@ -137,126 +160,74 @@ async function resolveManagerForRequest(
       (config.supabaseServiceRoleKey && config.mcpUserId),
   );
 
-  // 1. Multi-tenant user key path (keys generated inside Finances AI Settings: finai_u_...)
-  if (token && hasMultiTenant && token.startsWith('finai_u_')) {
-    const serviceClient = getServiceClient(config);
-    const keyHash = sha256Hex(token);
+  // 1A. OAuth 2.1 access token (emitido por /oauth/token para ChatGPT, Claude Web, etc.)
+  if (token && hasMultiTenant && token.startsWith(OAUTH_PREFIX.ACCESS_TOKEN)) {
+    const parsed = decryptOAuthToken<AccessTokenPayload>(
+      token,
+      OAUTH_PREFIX.ACCESS_TOKEN,
+      'at',
+    );
 
-    const { data: keyRow, error: keyErr } = await serviceClient
-      .from('mcp_api_keys')
-      .select('id, user_id, is_active')
-      .eq('key_hash', keyHash)
-      .eq('is_active', true)
-      .maybeSingle();
-
-    if (keyErr) {
-      console.error('[api/mcp][KEY_LOOKUP]', keyErr.message);
-      return {
-        ok: false,
-        status: 500,
-        code: -32603,
-        message: 'Erro interno ao validar chave MCP.',
-      };
-    }
-
-    if (!keyRow) {
+    if (!parsed || !isAcceptedResource(parsed.aud, getPublicBaseUrl(request))) {
       return {
         ok: false,
         status: 401,
         code: -32001,
-        message: 'Chave MCP inválida ou revogada. Gere uma nova chave em Configurações → Conectar IA (MCP).',
+        message: 'Token OAuth MCP expirado ou inválido.',
+        oauthErrCode: 'invalid_token',
       };
     }
 
-    const { data: profile, error: profErr } = await serviceClient
-      .from('profiles')
-      .select('id, email, is_active, owner_id, role, permissions, payment_status')
-      .eq('id', (keyRow as any).user_id)
-      .maybeSingle();
+    const serviceClient = getServiceClient(config);
+    const resolvedKey = await validateActiveMcpKeyHash(
+      serviceClient,
+      parsed.kh,
+      true,
+    );
 
-    if (profErr || !profile) {
+    if ('status' in resolvedKey) {
       return {
-        ok: false,
-        status: 403,
-        code: -32002,
-        message: 'Usuário vinculado à chave MCP não encontrado.',
+        ...resolvedKey,
+        oauthErrCode: resolvedKey.status === 401 ? 'invalid_token' : undefined,
       };
-    }
-
-    const profileRow = profile as {
-      id: string;
-      email?: string | null;
-      is_active?: boolean | null;
-      owner_id?: string | null;
-      role?: string | null;
-      permissions?: Record<string, unknown> | null;
-      payment_status?: string | null;
-    };
-
-    if (profileRow.is_active === false || profileRow.payment_status === 'SUSPENDED') {
-      return {
-        ok: false,
-        status: 403,
-        code: -32002,
-        message: 'Conta desativada ou suspensa. Regularize o acesso para utilizar o servidor MCP.',
-      };
-    }
-
-    if (profileRow.owner_id) {
-      if (profileRow.permissions?.manageTransactions !== true) {
-        return {
-          ok: false,
-          status: 403,
-          code: -32002,
-          message: 'Seu perfil de equipe não possui permissão para operar o servidor MCP.',
-        };
-      }
-
-      const { data: ownerProfile } = await serviceClient
-        .from('profiles')
-        .select('id, is_active, payment_status')
-        .eq('id', profileRow.owner_id)
-        .maybeSingle();
-
-      const ownerRow = ownerProfile as {
-        id: string;
-        is_active?: boolean | null;
-        payment_status?: string | null;
-      } | null;
-
-      if (
-        !ownerRow ||
-        ownerRow.is_active === false ||
-        ownerRow.payment_status === 'SUSPENDED'
-      ) {
-        return {
-          ok: false,
-          status: 403,
-          code: -32002,
-          message: 'A conta principal vinculada está desativada ou suspensa.',
-        };
-      }
-    }
-
-    const effectiveUserId: string = profileRow.owner_id || profileRow.id;
-
-    try {
-      await serviceClient
-        .from('mcp_api_keys')
-        .update({ last_used_at: new Date().toISOString() })
-        .eq('id', (keyRow as any).id);
-    } catch (updateErr) {
-      console.error(
-        '[api/mcp][LAST_USED]',
-        updateErr instanceof Error ? updateErr.message : updateErr,
-      );
     }
 
     const userScopedDb = FinancesSupabaseManager.forResolvedUser(
       config,
-      serviceClient as unknown as Parameters<typeof FinancesSupabaseManager.forResolvedUser>[1],
-      effectiveUserId,
-      profileRow.email || undefined,
+      serviceClient as unknown as Parameters<
+        typeof FinancesSupabaseManager.forResolvedUser
+      >[1],
+      resolvedKey.effectiveUserId,
+      resolvedKey.userEmail,
+    );
+
+    return { ok: true, db: userScopedDb };
+  }
+
+  // 1B. Multi-tenant direct user key path (keys generated inside Finances AI Settings: finai_u_...)
+  if (token && hasMultiTenant && token.startsWith('finai_u_')) {
+    const serviceClient = getServiceClient(config);
+    const keyHash = sha256Hex(token);
+    const resolvedKey = await validateActiveMcpKeyHash(
+      serviceClient,
+      keyHash,
+      true,
+    );
+
+    if ('status' in resolvedKey) {
+      return {
+        ...resolvedKey,
+        oauthErrCode: resolvedKey.status === 401 ? 'invalid_token' : undefined,
+      };
+    }
+
+    const userScopedDb = FinancesSupabaseManager.forResolvedUser(
+      config,
+      serviceClient as unknown as Parameters<
+        typeof FinancesSupabaseManager.forResolvedUser
+      >[1],
+      resolvedKey.effectiveUserId,
+      resolvedKey.userEmail,
     );
 
     return { ok: true, db: userScopedDb };
@@ -265,12 +236,15 @@ async function resolveManagerForRequest(
   // 2. Legacy single-tenant fallback (requer MCP_HTTP_API_KEY obrigatória)
   if (hasLegacyAuth) {
     if (!config.httpApiKey) {
-      console.error('[api/mcp][CONFIG] Fallback legado ativo sem MCP_HTTP_API_KEY configurada.');
+      console.error(
+        '[api/mcp][CONFIG] Fallback legado ativo sem MCP_HTTP_API_KEY configurada.',
+      );
       return {
         ok: false,
         status: 401,
         code: -32001,
-        message: 'Autenticação MCP não configurada corretamente. Utilize sua chave pessoal (finai_u_...).',
+        message:
+          'Autenticação MCP não configurada corretamente. Utilize sua chave pessoal (finai_u_...) ou conecte via OAuth.',
       };
     }
 
@@ -280,7 +254,8 @@ async function resolveManagerForRequest(
         status: 401,
         code: -32001,
         message:
-          'Não autorizado. Envie sua chave pessoal (finai_u_...) ou o token Bearer configurado.',
+          'Não autorizado. Conecte via OAuth ou envie sua chave pessoal (finai_u_...).',
+        oauthErrCode: token ? 'invalid_token' : undefined,
       };
     }
     if (!cachedLegacyManager) {
@@ -289,14 +264,14 @@ async function resolveManagerForRequest(
     return { ok: true, db: cachedLegacyManager };
   }
 
-  // 3. Pure multi-tenant mode without a valid finai_u_ token
+  // 3. Pure multi-tenant mode without a valid token
   if (!token) {
     return {
       ok: false,
       status: 401,
       code: -32001,
       message:
-        'Chave MCP ausente. Gere sua chave em Configurações → Conectar IA (MCP) e envie via header Authorization: Bearer <chave> ou x-api-key.',
+        'Chave MCP ausente. Conecte via OAuth 2.1 ou gere sua chave em Configurações → Conectar IA (MCP) e envie via header Authorization: Bearer <chave> ou x-api-key.',
     };
   }
 
@@ -304,17 +279,22 @@ async function resolveManagerForRequest(
     ok: false,
     status: 401,
     code: -32001,
-    message: 'Chave MCP inválida.',
+    message: 'Chave ou token MCP inválido.',
+    oauthErrCode: 'invalid_token',
   };
 }
 
-export async function OPTIONS(request: Request): Promise<Response> {
-  return new Response(null, { status: 204, headers: getCorsHeaders(request) });
+export async function OPTIONS(): Promise<Response> {
+  return new Response(null, { status: 204, headers: getCorsHeaders() });
 }
 
 export async function GET(request: Request): Promise<Response> {
-  const accept = request.headers.get('accept') || '';
-  if (!accept.includes('text/event-stream')) {
+  const accept = (request.headers.get('accept') || '').toLowerCase();
+  const isBrowserDocumentVisit =
+    accept.includes('text/html') && !accept.includes('text/event-stream');
+
+  if (isBrowserDocumentVisit) {
+    const baseUrl = getPublicBaseUrl(request);
     const hasUrl = Boolean(
       process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL,
     );
@@ -332,6 +312,7 @@ export async function GET(request: Request): Promise<Response> {
         service: 'finances-ai-mcp-server',
         transport: 'streamable-http',
         endpoint: '/mcp',
+        oauthDiscovery: `${baseUrl}/.well-known/oauth-protected-resource`,
         authProtected: Boolean(
           process.env.MCP_HTTP_API_KEY || multiTenantEnabled,
         ),
@@ -343,9 +324,30 @@ export async function GET(request: Request): Promise<Response> {
         status: 200,
         headers: {
           'Content-Type': 'application/json',
-          ...getCorsHeaders(request),
+          ...getCorsHeaders(),
         },
       },
+    );
+  }
+
+  // Para clientes MCP (ChatGPT, Claude, etc.) que sondam GET /mcp antes do OAuth,
+  // retornamos 401 + WWW-Authenticate quando não autenticado.
+  try {
+    const config = loadVercelConfig();
+    const resolved = await resolveManagerForRequest(request, config);
+    if ('status' in resolved) {
+      return jsonError(
+        request,
+        resolved.status,
+        resolved.code,
+        resolved.message,
+        resolved.oauthErrCode,
+      );
+    }
+  } catch (err) {
+    console.error(
+      '[api/mcp][GET_AUTH]',
+      err instanceof Error ? err.message : err,
     );
   }
 
@@ -373,7 +375,13 @@ export async function POST(request: Request): Promise<Response> {
     const resolved = await resolveManagerForRequest(request, config);
 
     if ('status' in resolved) {
-      return jsonError(request, resolved.status, resolved.code, resolved.message);
+      return jsonError(
+        request,
+        resolved.status,
+        resolved.code,
+        resolved.message,
+        resolved.oauthErrCode,
+      );
     }
 
     const server = createFinancesMcpServer(resolved.db);
@@ -384,7 +392,7 @@ export async function POST(request: Request): Promise<Response> {
 
     await server.connect(transport);
     const response = await transport.handleRequest(request);
-    return withCors(request, response);
+    return withCors(response);
   } catch (err) {
     const message =
       err instanceof Error
@@ -401,5 +409,10 @@ export async function POST(request: Request): Promise<Response> {
 }
 
 export async function DELETE(request: Request): Promise<Response> {
-  return jsonError(request, 405, -32000, 'DELETE não suportado no modo stateless.');
+  return jsonError(
+    request,
+    405,
+    -32000,
+    'DELETE não suportado no modo stateless.',
+  );
 }

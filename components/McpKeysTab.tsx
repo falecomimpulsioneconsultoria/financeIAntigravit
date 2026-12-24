@@ -152,12 +152,14 @@ export const McpKeysTab: React.FC<McpKeysTabProps> = ({ userId }) => {
             informando a URL <code className="px-1.5 py-0.5 bg-white rounded border border-slate-200 text-xs">{mcpBaseUrl}</code>.
           </li>
           <li>
-            Configure o cabeçalho HTTP{' '}
+            No <strong>ChatGPT</strong> ou <strong>Claude Web</strong>, mantenha{' '}
+            <strong className="text-slate-800">Autenticação: OAuth</strong> e cole a chave na
+            janela de autorização que abrir. Em IDEs/CLIs (Cursor, VS Code, Gemini CLI), envie o
+            cabeçalho{' '}
             <code className="px-1.5 py-0.5 bg-white rounded border border-slate-200 text-xs">
               Authorization: Bearer &lt;sua_chave&gt;
-            </code>{' '}
-            (ou <code className="px-1.5 py-0.5 bg-white rounded border border-slate-200 text-xs">x-api-key</code>).
-            Por segurança, nunca envie sua chave na URL.
+            </code>
+            .
           </li>
         </ol>
       </div>

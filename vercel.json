@@ -32,7 +32,35 @@
             "destination": "/api/mcp"
         },
         {
-            "source": "/((?!api/).*)",
+            "source": "/.well-known/oauth-protected-resource",
+            "destination": "/api/mcp-oauth?endpoint=protected-resource"
+        },
+        {
+            "source": "/.well-known/oauth-protected-resource/(.*)",
+            "destination": "/api/mcp-oauth?endpoint=protected-resource"
+        },
+        {
+            "source": "/.well-known/oauth-authorization-server",
+            "destination": "/api/mcp-oauth?endpoint=authorization-server"
+        },
+        {
+            "source": "/.well-known/openid-configuration",
+            "destination": "/api/mcp-oauth?endpoint=authorization-server"
+        },
+        {
+            "source": "/oauth/register",
+            "destination": "/api/mcp-oauth?endpoint=register"
+        },
+        {
+            "source": "/oauth/authorize",
+            "destination": "/api/mcp-oauth?endpoint=authorize"
+        },
+        {
+            "source": "/oauth/token",
+            "destination": "/api/mcp-oauth?endpoint=token"
+        },
+        {
+            "source": "/((?!api/|mcp$|\\.well-known/|oauth/).*)",
             "destination": "/index.html"
         }
     ]
